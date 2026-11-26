@@ -1,0 +1,133 @@
+# Tech Signal Radar
+
+Ein lokaler Research-Workspace, der öffentliche Aussagen relevanter Unternehmen, Projekte und Personen aus der Tech-Branche einsammelt, zu Ereignissen gruppiert, nachvollziehbar einordnet und mit überprüfbaren Quellen anzeigt.
+
+- **Börse & Aussagen (Hauptinfo):** marktbewegende Ereignisse (Fusionen, Quartalszahlen, Prognosen, Börsengänge, Regulierung, Führungswechsel, Kursbewegungen) mit Tickern, Aussagen von Tech- und Börsen-Entscheidern (z. B. Elon Musk, Jensen Huang, Tim Cook) mit klarer Herkunft („eigener Kanal ✓“ vs. „laut Medienbericht · Original nicht geprüft“) und SEC-Pflichtmitteilungen (8-K). Steht auch als erster Block im Briefing.
+- **Briefing** „seit Ihrem letzten Besuch“: neue Meldungen, neue Informationen zu bekannten Meldungen, Diskussionen, Originalquellen zum Selbstlesen, Datenlage.
+- **Signal-Feed** mit Clustern pro Ereignis, Aussagecharakter (Release, Ankündigung, Forschung, Benchmark, Meinung, unbestätigt, Bericht), Beleglage und begründeter Relevanz.
+- **Detail- und Quellenansicht**: Quelleninhalt, KI-/Auszugs-Zusammenfassung und Schlussfolgerung sichtbar getrennt; jede Aussage mit Verweis auf die konkrete Quelle.
+- **Diskussionen**, **Zeitleiste** pro Thema, **Recherche** (Fragen an den Datenbestand mit Belegen und Zeitraum), **Watchlist** mit Identitätsbelegen, **Quellen & Status** mit Kosten.
+
+## Schnellstart
+
+Voraussetzung: **Node.js ≥ 24** (nutzt das eingebaute SQLite mit FTS5 und natives TypeScript).
+
+```powershell
+npm install
+npm run build          # Frontend bauen
+npm start              # http://127.0.0.1:5317
+```
+
+Beim Start läuft der Hintergrund-Scheduler; der erste Abruf aller Quellen beginnt nach wenigen Sekunden (ca. 1 Minute). Manuell: Button „Jetzt aktualisieren“ (Shift + R) oder `npm run ingest`.
+
+Optional: `copy .env.example .env` und KI bzw. X konfigurieren (siehe unten). Entwicklung mit Hot Reload: `npm run dev` (UI auf http://127.0.0.1:5173). Tests: `npm test`.
+
+## Quellen (Stand der Recherche: 26.11.2026)
+
+| Quelle | Zugang | Status | Kosten / Bedingungen |
+|---|---|---|---|
+| Offizielle Blogs & Release Notes: OpenAI News, Google DeepMind, Google AI, Google Developers, Hugging Face, GitHub Blog & Changelog, VS Code, Cursor Changelog, NVIDIA Blog & Technical Blog, Microsoft Research, Engineering at Meta, Rust Blog | RSS/Atom | ✅ funktioniert | kostenlos; Speicherung eines Textauszugs, Anzeige als Kurzauszug mit Link |
+| Fachmedien & Analysen: IEEE Spectrum (Robotik, Halbleiter), The Robot Report, Interconnects, Latent Space, SemiAnalysis (teils Paywall) | RSS/Atom | ✅ | kostenlos (nur frei verfügbare Auszüge) |
+| Personen: Simon Willison (Blog), Sam Altman (Blog) | Atom | ✅ | kostenlos |
+| GitHub-Releases: claude-code, codex, gemini-cli, opencode, cline, OpenHands, ollama, vLLM, transformers, PyTorch, VS Code, MCP, LeRobot | öffentlicher `releases.atom` | ✅ | kein Token nötig, keine API-Rate-Limits des REST-API |
+| arXiv (cs.SE, cs.CL/LG, cs.RO, cs.AR) | arXiv API | ✅ | Terms of Use: max. 1 Anfrage/3 s (eingehalten), Metadaten CC0, PDFs nur verlinkt |
+| Hacker News | Algolia-Suche + offizielle Firebase-API (Top-Kommentare) | ✅ | kostenlos |
+| **Börse:** CNBC (Top News, Tech, Investing), MarketWatch, Investing.com, TechCrunch, Electrek, Teslarati | RSS | ✅ | kostenlos; Schlagzeile + Kurzauszug |
+| **Google News (Suche):** Watchlist-Personen, Watchlist-Unternehmen, Tech-Deals | öffentlicher RSS | ✅ | kostenlos; nur Schlagzeile, Herausgeber, Datum, Link. Der echte Herausgeber (Reuters, Bloomberg, Forbes …) wird pro Artikel geführt – wichtig für die Unabhängigkeitsprüfung |
+| **SEC EDGAR 8-K** der Watchlist-Unternehmen (CIKs am 26.11.2026 gegen EDGAR geprüft) | Atom | ✅ | kostenlos; Fair Access ≤ 10 Anfragen/s, User-Agent mit Kontakt (`SEC_CONTACT`) |
+| Kursdaten | – | ❌ | kein freier, verlässlicher Dienst ohne Registrierung (Stooq blockiert, Yahoo nur inoffiziell) – Kursbewegungen werden aus Berichten erkannt |
+| **X** | offizielle X API v2 | ⚠️ **benötigt Zugang** | **Pay-per-use** (ca. $0.005 pro gelesenem Post, $0.010 pro Profilabruf, laut docs.x.com). Kein Scraping. |
+| Anthropic News, Mistral News, AMD Newsroom | – | ❌ kein offizieller Feed (404) | als Datenlücke im Statusbereich ausgewiesen; teilweise über GitHub/HN abgedeckt |
+
+Alle Quellen lassen sich unter **Quellen & Status** aktivieren, deaktivieren, löschen (inkl. aller gespeicherten Inhalte) oder ergänzen (RSS-URL, GitHub-Repository, arXiv-Suchanfrage). Neue Feeds werden vor dem Speichern abgerufen und validiert.
+
+### X verbinden
+
+1. Developer-Account unter https://console.x.com anlegen, App erstellen, Guthaben aufladen (Pay-per-use).
+2. In `.env`: `X_BEARER_TOKEN=…` und ein Monatslimit `X_MONTHLY_BUDGET_USD=5`.
+3. Neustart. Der Connector liest nur Accounts der Watchlist mit hinterlegtem Handle.
+
+Identitäten: Handles sind zunächst **unverifiziert**. Vor jeder Zuordnung prüft der Connector per `users/by` den Anzeigenamen gegen den Watchlist-Eintrag; bei Abweichung wird nichts zugeordnet. Gelöschte Posts werden wöchentlich über die API erkannt und entfernt (X Developer Agreement). Es gibt keine Schreibzugriffe (keine Posts, Likes oder Nachrichten). Kosten werden pro Abruf protokolliert; bei erreichtem Budget stoppt der Connector mit sichtbarem Status.
+
+## Börse & Aussagen – wie es funktioniert
+
+- **Ereignistyp** aus Schlagzeile/Lead (Fusion/Übernahme, Quartalszahlen, Prognose, Börsengang, Regulierung, Führungswechsel, Finanzierung, Kursbewegung, Makro) bzw. aus den SEC-Item-Nummern (z. B. 1.01 wesentliche Vereinbarung, 2.02 Geschäftsergebnisse, 5.02 Vorstandswechsel). Mehrdeutige Wendungen („merges Chat and Work“, „data acquisition“) werden ausgeschlossen.
+- **Story-Bündelung:** Berichte verschiedener Medien über dieselbe Unternehmens-Story (gleiche Unternehmen im Titel und gleicher Ereignistyp, z. B. Tesla + SpaceX + Fusion) werden zu einer Meldung zusammengefasst; der Verlauf zeigt, was wann hinzukam. Identische Schlagzeilen (Syndikation, z. B. Motley Fool auf Yahoo Finance) zählen nicht als zusätzliche Bestätigung. SEC-Mitteilungen bleiben eigenständige Primärbelege.
+- **Aussagen von Personen:** „Musk says …“ oder „…, said Jensen Huang“ werden nur zugeordnet, wenn Name und Aussageverb direkt zusammenhängen („Analyst says Musk's Tesla …“ zählt nicht). Solche Aussagen sind **berichtet**, nicht verifiziert. Als „eigener Kanal ✓“ gelten nur Beiträge aus verifizierten Kanälen (eigener Blog, per X API geprüfter Account). Falsch zugeschriebene Zitate („…that he never said“) werden als Widerspruch erkannt.
+- **Watchlist:** Elon Musk, Tim Cook, Satya Nadella, Sundar Pichai, Mark Zuckerberg, Jeff Bezos, Jensen Huang, Lisa Su, Sam Altman, Robyn Denholm u. a. sowie Tesla, SpaceX, NVIDIA, Apple, Microsoft, Alphabet, Amazon, Meta, AMD, Intel, TSMC, Broadcom, Oracle, Palantir (mit Tickern). Die Google-News-Suchen werden automatisch aus der Watchlist gebildet – wer dort hinzugefügt wird, wird mit verfolgt.
+- **X:** Ohne Token gibt es keine direkten X-Posts (z. B. von @elonmusk). Mit `X_BEARER_TOKEN` werden die Accounts der Watchlist nach Identitätsprüfung direkt gelesen und als „eigener Kanal ✓“ markiert.
+- **Bekannte Grenzen:** Produkt-„Merger“ (z. B. zwei Apps werden zusammengelegt) kann vereinzelt als Fusion erscheinen; die Erkennung beruht auf Schlagzeilen und ist im Börsenkontext jeder Meldung als solche gekennzeichnet.
+
+## KI (optional)
+
+Ohne KI arbeitet die App vollständig, aber **ehrlich gekennzeichnet**: Zusammenfassungen sind wörtliche Quellenauszüge, die Einordnung ist regelbasiert, Positions-/Widerspruchsanalyse und Positionswechsel werden nicht behauptet.
+
+```ini
+# OpenAI
+LLM_PROVIDER=openai
+LLM_API_KEY=sk-…
+LLM_MODEL=gpt-4.1-mini
+LLM_INPUT_PRICE_PER_MTOK=0.40
+LLM_OUTPUT_PRICE_PER_MTOK=1.60
+LLM_DAILY_BUDGET_USD=1
+
+# Anthropic
+LLM_PROVIDER=anthropic
+LLM_API_KEY=…
+LLM_MODEL=claude-haiku-4-5
+
+# Lokal und kostenlos, z. B. Ollama
+LLM_PROVIDER=openai-compatible
+LLM_BASE_URL=http://127.0.0.1:11434/v1
+LLM_MODEL=llama3.1
+```
+
+Preise bitte aus der aktuellen Preisliste des Anbieters eintragen – sie sind die Grundlage für Kostenanzeige und Tagesbudget. Weitere Limits: `LLM_MAX_CLUSTERS_PER_RUN`, `LLM_MAX_INPUT_CHARS_PER_ITEM`.
+
+## Wie Gruppierung, Einordnung und Belege entstehen
+
+1. **Abruf** (`server/connectors`): modulare Connectoren (RSS/Atom, GitHub, arXiv, HN, X). Ein gemeinsamer Fetcher sorgt für Timeouts, Größenlimit, Retries mit Backoff (inkl. `Retry-After`), höfliche Rate-Limits pro Host und Conditional GET (ETag/Last-Modified). Fehlschläge werden mit Fehlertext, Fehlerzähler und nächstem Versuch protokolliert.
+2. **Speichern & Deduplizieren** (`pipeline/ingest.ts`): kanonische URLs (Tracking-Parameter, arXiv-Versionen, twitter→x), gleiche URL aus zwei Feeds = ein Beitrag („auch erschienen in“). Geänderte Inhalte werden als **Revision** gespeichert (alte Fassung bleibt einsehbar), neue arXiv-Versionen als Update erkannt.
+3. **Anreichern** (`pipeline/classify.ts`): Themen über sichtbare Suchbegriffe, erwähnte Personen/Unternehmen, Aussagecharakter mit Begründung („Formulierung ‚now available‘“). **Autorenschaft** nur über belegte Kanäle (offizieller Feed, eigene Website, verifizierter X-Account) – Namensnennungen gelten als Erwähnung, HN-Nutzernamen nie als Identität.
+4. **Gruppieren** (`pipeline/cluster.ts`, inkrementell): gleiche verlinkte Originalquelle, Release-Serien eines Repositorys, TF-IDF-Ähnlichkeit plus Produktkennungen (z. B. `gpt-6.2`, `gemini-4-neon`). Konflikte wie „Gemini 4 Neon“ vs. „Gemini 4 Hydrogen“ oder „1.144“ vs. „1.145“ verhindern Fehlzusammenführungen; Serienbeiträge desselben Herausgebers bleiben getrennt.
+5. **Neuigkeitswert** pro Quelle im Cluster: Erstmeldung, neue Details (neue Zahlen/Kennungen), Korrektur, Wiederholung, Reaktion. Nahezu textgleiche Übernahmen (Pressemitteilungen) werden als „übernommene Mitteilung“ markiert und **zählen nicht als unabhängige Bestätigung**.
+6. **Beleglage**: *Primärquelle* (offizieller Kanal/Repository/Paper), *unabhängig bestätigt* (≥ 2 unabhängige Herausgeber), *umstritten* (ausdrücklicher Widerspruch), *unklar* – mit dem Hinweis, dass fehlende Bestätigung nicht „falsch“ bedeutet.
+7. **Zusammenfassen** (`pipeline/analyze.ts`): mit KI über ein striktes JSON-Schema (zod). Jede Aussage trägt Quellen-IDs; IDs außerhalb des Clusters werden verworfen, Positionsinhaber werden aus den eigenen Daten abgeleitet (nicht vom Modell). Ergebnisse sind per Inhalts-Hash gecacht – unveränderte Cluster werden nie erneut analysiert. Ohne KI: extraktiv.
+8. **Relevanz** (`pipeline/rank.ts`): keine Blackbox-Zahl, sondern Gründe – Themenpassung (mit Treffern), Watchlist, Neuigkeitswert seit dem letzten Besuch, Qualität/Direktheit der Quelle, konkrete Verfügbarkeit, unabhängige Bestätigung, gedämpfte Community-Resonanz (Popularität ist nicht Relevanz), Aktualität.
+9. **Recherche** (`research/qa.ts`): Zeitraum-, Themen-, Personen- und Absichtserkennung, Volltextsuche (SQLite FTS5/BM25), Antwort nur aus gefundenen Belegen mit Zeitraum. Reichen die Daten nicht, steht das ausdrücklich da (inkl. Grund, z. B. „X-Connector nicht verbunden“). KI-Absätze ohne gültige Belege werden verworfen.
+
+## Sicherheit & Datenschutz
+
+- Externe Inhalte sind **Daten, keine Anweisungen**: Quellen werden im Prompt in `<quelle>`-Blöcke gekapselt, das Systemprompt verbietet das Befolgen von Anweisungen; Ausgaben werden schema-validiert und als Text gerendert (keine Modell-URLs als Links). Anweisungsähnliche Texte werden markiert.
+- **SSRF-Schutz**: nur http(s), keine Zugangsdaten in URLs, DNS-Auflösung wird geprüft (private, Loopback-, Link-Local-, CGNAT-, Multicast-Bereiche blockiert) – auch nach Weiterleitungen.
+- Server bindet an `127.0.0.1`, prüft den Host-Header (DNS-Rebinding) und verlangt für ändernde Anfragen einen eigenen Header (CSRF). Restriktive CSP.
+- Zugangsdaten nur in `.env` (nicht im Repo, nie an den Browser ausgeliefert).
+- Löschungen: einzelner Beitrag („Inhalt löschen“), ganze Quelle inkl. aller Inhalte, automatische Entfernung gelöschter X-Posts.
+
+## Architektur
+
+```
+server/
+  index.ts, cli.ts           Start, CLI (ingest, recluster)
+  config.ts, db.ts, seed.ts  Konfiguration, SQLite-Schema (+FTS5), Startdaten
+  net/fetcher.ts             sicherer HTTP-Client
+  connectors/                rss/github/arxiv (feeds.ts), hackernews.ts, x.ts, markets.ts (Google News, SEC 8-K)
+  pipeline/                  ingest, classify, market, cluster, analyze, rank, discussions
+  ai/provider.ts             OpenAI / Anthropic / OpenAI-kompatibel, Budget, Cache, Kosten
+  research/qa.ts             Fragen an den Datenbestand
+  jobs/runner.ts             Hintergrundjobs (Scheduler, Sperre, Fortschritt)
+  http/app.ts                REST-API (Fastify) + Auslieferung des Frontends
+web/                         React + Vite (Briefing, Börse & Aussagen, Feed, Detail, Zeitleiste, Recherche, Watchlist, Status, Themen)
+tests/                       node:test – Pipeline, Abruf/Fehler, KI-Validierung, Recherche
+```
+
+## Tastenkürzel
+
+`j`/`k` navigieren · `Enter`/`o` öffnen · `Esc` schließen · `b` Lesezeichen · `m` gelesen/ungelesen · `u` Original öffnen · `/` Suche · `g` + `b/m/f/d/t/r/w/s/e` Bereiche · `Shift+R` aktualisieren · `?` Hilfe
+
+## Bekannte Einschränkungen
+
+- Ohne KI sind Zusammenfassungen Auszüge und Gegenpositionen werden nur bei ausdrücklichen Einwänden/Dementis erkannt; Positionswechsel werden dann gar nicht ausgewiesen.
+- Clustering ist heuristisch (konservativ eingestellt: lieber zwei Meldungen als eine falsche Zusammenführung).
+- Einige Feeds liefern nur Titel/Kurzbeschreibung; dann wird der beste Text einer anderen Quelle zitiert und benannt.
+- In dieser Umgebung schlug `www.latent.space` per TLS fehl; die Quelle nutzt daher `latent.space/feed`.
