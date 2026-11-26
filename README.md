@@ -35,7 +35,7 @@ Optional: `copy .env.example .env` und KI bzw. X konfigurieren (siehe unten). En
 | **Börse:** CNBC (Top News, Tech, Investing), MarketWatch, Investing.com, TechCrunch, Electrek, Teslarati | RSS | ✅ | kostenlos; Schlagzeile + Kurzauszug |
 | **Google News (Suche):** Watchlist-Personen, Watchlist-Unternehmen, Tech-Deals | öffentlicher RSS | ✅ | kostenlos; nur Schlagzeile, Herausgeber, Datum, Link. Der echte Herausgeber (Reuters, Bloomberg, Forbes …) wird pro Artikel geführt – wichtig für die Unabhängigkeitsprüfung |
 | **SEC EDGAR 8-K** der Watchlist-Unternehmen (CIKs am 26.11.2026 gegen EDGAR geprüft) | Atom | ✅ | kostenlos; Fair Access ≤ 10 Anfragen/s, User-Agent mit Kontakt (`SEC_CONTACT`) |
-| Kursdaten | – | ❌ | kein freier, verlässlicher Dienst ohne Registrierung (Stooq blockiert, Yahoo nur inoffiziell) – Kursbewegungen werden aus Berichten erkannt |
+| Kursdaten | Finnhub oder Alpha Vantage (optional) | ⚠️ **benötigt kostenlosen Schlüssel** | ohne Schlüssel keine Kurse; Stooq blockiert, Yahoo nur inoffiziell und daher nicht genutzt. Kursbewegungen erscheinen dann nur als Medienangabe |
 | **X** | offizielle X API v2 | ⚠️ **benötigt Zugang** | **Pay-per-use** (ca. $0.005 pro gelesenem Post, $0.010 pro Profilabruf, laut docs.x.com). Kein Scraping. |
 | Anthropic News, Mistral News, AMD Newsroom | – | ❌ kein offizieller Feed (404) | als Datenlücke im Statusbereich ausgewiesen; teilweise über GitHub/HN abgedeckt |
 
@@ -51,12 +51,16 @@ Identitäten: Handles sind zunächst **unverifiziert**. Vor jeder Zuordnung prü
 
 ## Börse & Aussagen – wie es funktioniert
 
-- **Ereignistyp** aus Schlagzeile/Lead (Fusion/Übernahme, Quartalszahlen, Prognose, Börsengang, Regulierung, Führungswechsel, Finanzierung, Kursbewegung, Makro) bzw. aus den SEC-Item-Nummern (z. B. 1.01 wesentliche Vereinbarung, 2.02 Geschäftsergebnisse, 5.02 Vorstandswechsel). Mehrdeutige Wendungen („merges Chat and Work“, „data acquisition“) werden ausgeschlossen.
-- **Story-Bündelung:** Berichte verschiedener Medien über dieselbe Unternehmens-Story (gleiche Unternehmen im Titel und gleicher Ereignistyp, z. B. Tesla + SpaceX + Fusion) werden zu einer Meldung zusammengefasst; der Verlauf zeigt, was wann hinzukam. Identische Schlagzeilen (Syndikation, z. B. Motley Fool auf Yahoo Finance) zählen nicht als zusätzliche Bestätigung. SEC-Mitteilungen bleiben eigenständige Primärbelege.
-- **Aussagen von Personen:** „Musk says …“ oder „…, said Jensen Huang“ werden nur zugeordnet, wenn Name und Aussageverb direkt zusammenhängen („Analyst says Musk's Tesla …“ zählt nicht). Solche Aussagen sind **berichtet**, nicht verifiziert. Als „eigener Kanal ✓“ gelten nur Beiträge aus verifizierten Kanälen (eigener Blog, per X API geprüfter Account). Falsch zugeschriebene Zitate („…that he never said“) werden als Widerspruch erkannt.
-- **Watchlist:** Elon Musk, Tim Cook, Satya Nadella, Sundar Pichai, Mark Zuckerberg, Jeff Bezos, Jensen Huang, Lisa Su, Sam Altman, Robyn Denholm u. a. sowie Tesla, SpaceX, NVIDIA, Apple, Microsoft, Alphabet, Amazon, Meta, AMD, Intel, TSMC, Broadcom, Oracle, Palantir (mit Tickern). Die Google-News-Suchen werden automatisch aus der Watchlist gebildet – wer dort hinzugefügt wird, wird mit verfolgt.
-- **X:** Ohne Token gibt es keine direkten X-Posts (z. B. von @elonmusk). Mit `X_BEARER_TOKEN` werden die Accounts der Watchlist nach Identitätsprüfung direkt gelesen und als „eigener Kanal ✓“ markiert.
-- **Bekannte Grenzen:** Produkt-„Merger“ (z. B. zwei Apps werden zusammengelegt) kann vereinzelt als Fusion erscheinen; die Erkennung beruht auf Schlagzeilen und ist im Börsenkontext jeder Meldung als solche gekennzeichnet.
+Die Ansicht **Börse & Aussagen** (`#/markets`) ist die Hauptinfo: oben die neuen oder wesentlich aktualisierten Ereignisse seit dem letzten Besuch, darunter die Bereiche **Ereignisse** (mit Typfilter), **Aussagen** und **SEC**. Jede Karte beantwortet in wenigen Zeilen: *Was ist passiert? Wen betrifft es (Unternehmen, Ticker, Sprecher)? Warum relevant? Wie belegt?* Eine Statuszeile zeigt den letzten erfolgreichen Abruf, Quellenprobleme in verständlicher Form sowie ob X und Kursdaten angebunden sind.
+
+- **Ereignistyp** nur aus der Schlagzeile (Artikeltexte erwähnen Zölle, Deals usw. nebenbei) bzw. aus SEC-Item-Nummern: Fusion/Übernahme, Quartalszahlen, Prognose, Börsengang, Regulierung/Recht, Führungswechsel, Investition, Finanzierung/Bewertung, Produktentscheidung, Kursbewegung, Makro. „Merger“ zählt nur mit Unternehmensbezug (Deal, Aktionäre, Milliarden, zwei Unternehmen); „merges Chat and Work“ ist eine *Produktentscheidung*. Angebotsseiten (Black Friday, Deals) und Kommentar-/Anlageartikel („Should you buy…“, Fragen, Prognosen) erzeugen kein eigenes Ereignis, bleiben aber als Einordnung an der Meldung.
+- **Ein Ereignis, eine Karte:** Gleiche Schlagzeile vom selben Herausgeber über mehrere Feeds = ein Beitrag („auch erschienen in“). Berichte verschiedener Medien zum selben Sachverhalt werden derselben Karte zugeordnet – über identische/nahezu gleiche Schlagzeilen, gleiche Unternehmen + Ereignistyp, gleiche seltene Namen + gleiche Fakten (z. B. „$500 Million“ = „$500M“), denselben Sprecher oder den **Ergebnistag** (Prognose + CEO-Aussage + Kursreaktion desselben Unternehmens innerhalb von 36 h). Ein späteres, eigenständiges Ereignis desselben Unternehmens bekommt eine eigene Karte.
+- **Fortschritt statt Scheinfortschritt:** Eine weitere Quelle ohne neue Fakten erscheint nur in der Quellenliste („Weitere Quelle ohne neue Fakten“). Als *Neue Fakten* gelten neue Zahlen/Kennungen, ein neuer Ereignistyp (z. B. Kursbewegung) oder eine neue Aussage – im Verlauf mit Quellenwortlaut, z. B. *Neue Angabe „pays $410 million in cash“*.
+- **Aussagen:** Sprecher ist das grammatische Subjekt („Trump says … Huang“ → Trump; Huang steht unter „spricht über“) oder die Person hinter „…, said Jensen Huang“. Angezeigt werden Sprecher, Rolle, Zeitpunkt, Kontext und Quelle; mehrere Berichte über dieselbe Aussage werden gebündelt und mit dem Ereignis verknüpft. Ein **Originalzitat** wird nur gezeigt, wenn das Original vorliegt (eigener Kanal, z. B. Blog oder per X API); sonst steht „laut Medienbericht · Original nicht geprüft“.
+- **Beleglage zum konkreten Sachverhalt:** z. B. „Durch SEC-Pflichtmitteilung belegt“, „Offizielle Mitteilung“, „Mehrere Medien berichten über Gespräche/Pläne – keine offizielle Bestätigung“, „3 Medien, ein gemeinsamer Ursprung (Financial Times)“. Berichte, die sich auf dieselbe Ursprungsquelle berufen („according to the Financial Times“, „reportedly“), zählen nur einmal.
+- **Kurse:** nur mit angebundenem Kursanbieter (`QUOTES_PROVIDER=finnhub|alphavantage`, kostenloser Schlüssel) – mit Anbieter, Zeitstempel und Verzögerungshinweis. Ohne Kursdaten werden Kursbewegungen nur als Medienangabe mit Quelle und Zeit gezeigt. Aus zeitlicher Nähe wird keine Ursache abgeleitet.
+- **Watchlist:** u. a. Elon Musk, Donald Trump, Tim Cook, Satya Nadella, Sundar Pichai, Mark Zuckerberg, Jeff Bezos, Jensen Huang, Lisa Su, Sam Altman, Robyn Denholm sowie Tesla, SpaceX, NVIDIA, Apple, Microsoft, Alphabet, Amazon, Meta, AMD, Intel, TSMC, Broadcom, Oracle, Palantir. Personen sind ihren Unternehmen zugeordnet (z. B. Huang → NVIDIA), damit CEO-Aussagen am Ergebnistag beim richtigen Ereignis landen.
+- **Stabile Links:** `npm run recluster` gruppiert mit neuen Regeln neu und behält dabei Meldungs-IDs, Lesezeichen und Gelesen-Status; zusammengelegte IDs leiten auf die neue Meldung weiter (z. B. alte `?c=`-Links).
 
 ## KI (optional)
 
@@ -111,8 +115,8 @@ server/
   index.ts, cli.ts           Start, CLI (ingest, recluster)
   config.ts, db.ts, seed.ts  Konfiguration, SQLite-Schema (+FTS5), Startdaten
   net/fetcher.ts             sicherer HTTP-Client
-  connectors/                rss/github/arxiv (feeds.ts), hackernews.ts, x.ts, markets.ts (Google News, SEC 8-K)
-  pipeline/                  ingest, classify, market, cluster, analyze, rank, discussions
+  connectors/                rss/github/arxiv (feeds.ts), hackernews.ts, x.ts, markets.ts (Google News, SEC 8-K), quotes.ts (Kurse)
+  pipeline/                  ingest, classify, market, cluster, analyze, rank, discussions, maintenance (stabile Neugruppierung)
   ai/provider.ts             OpenAI / Anthropic / OpenAI-kompatibel, Budget, Cache, Kosten
   research/qa.ts             Fragen an den Datenbestand
   jobs/runner.ts             Hintergrundjobs (Scheduler, Sperre, Fortschritt)

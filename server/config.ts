@@ -35,6 +35,7 @@ export interface AppConfig {
     maxInputCharsPerItem: number;
   };
   x: { apiBase: string; bearerToken: string; monthlyBudgetUsd: number; postReadPriceUsd: number; userReadPriceUsd: number; maxPostsPerAccount: number };
+  quotes: { provider: 'none' | 'finnhub' | 'alphavantage'; apiKey: string; baseUrl: string; maxPerRun: number };
 }
 
 export function loadConfig(): AppConfig {
@@ -78,6 +79,12 @@ export function loadConfig(): AppConfig {
       postReadPriceUsd: num('X_POST_READ_PRICE_USD', 0.005),
       userReadPriceUsd: num('X_USER_READ_PRICE_USD', 0.01),
       maxPostsPerAccount: num('X_MAX_POSTS_PER_ACCOUNT', 10),
+    },
+    quotes: {
+      provider: (['finnhub', 'alphavantage'].includes(str('QUOTES_PROVIDER')) ? str('QUOTES_PROVIDER') : 'none') as AppConfig['quotes']['provider'],
+      apiKey: str('QUOTES_API_KEY'),
+      baseUrl: str('QUOTES_BASE_URL'),
+      maxPerRun: num('QUOTES_MAX_PER_RUN', 20),
     },
   };
 }

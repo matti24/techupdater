@@ -19,7 +19,10 @@ import { removePost } from '../pipeline/ingest.ts';
 import { processPending, reenrichAll, recomputeClusters, publisherOf, type MarketContext } from '../pipeline/cluster.ts';
 import { rankClusters, type Relevance, type Reason } from '../pipeline/rank.ts';
 import { CLAIM_LABELS } from '../pipeline/classify.ts';
-import { truncate } from '../pipeline/text.ts';
+import { SEC_ITEMS } from '../pipeline/market.ts';
+import { truncate, isTitleEcho } from '../pipeline/text.ts';
+import { quotesFor, quotesEnabled } from '../connectors/quotes.ts';
+import { resolveClusterId } from '../pipeline/maintenance.ts';
 
 const DAY = 86400_000;
 const VISIT_GAP_MS = 30 * 60_000;
@@ -55,7 +58,7 @@ function lookups(db: DB) {
 
 function listItem(c: Row, L: ReturnType<typeof lookups>, since: string, state: Row | undefined, members: Row[]) {
   const summary = j<any>(c.summary, null);
-  const rel = j<Relevance>(c.relevance, { tier: 'niedrig', reasons: [], base: 0 });
+  const rel: Relevance = { tier: 'niedrig', reasons: [], base: 0, ...j<Partial<Relevance>>(c.relevance, {}) };
   const reasons: Reason[] = [...rel.reasons];
   const isNew = c.first_seen_at > since && c.last_updated_at > since;
   const updatedSince = !isNew && c.last_updated_at > since && members.some((m) => m.fetched_at > since && m.novelty && ['update', 'correction', 'release'].includes(m.novelty));
@@ -68,7 +71,12 @@ function listItem(c: Row, L: ReturnType<typeof lookups>, since: string, state: R
   return {
     id: c.id,
     title: c.title,
-    summary: summary ? truncate(summary.summary ?? '', 320) : '',
+    // An excerpt that only repeats the headline adds nothing and is hidden.
+    summary: summary && !isTitleEcho(summary.summary ?? '', c.title) ? truncate(summary.summary ?? '', 320) : '',
+    evidence: (() => {
+      const ev = j<any>(c.evidence, {});
+      return ev.label ? { label: ev.label, level: ev.level, detail: ev.detail, speculative: !!ev.speculative } : null;
+    })(),
     summaryKind: summary?.summaryKind ?? 'source_excerpt',
     method: c.summary_method ?? 'extractive',
     claimType: c.claim_type,
@@ -97,8 +105,15 @@ function listItem(c: Row, L: ReturnType<typeof lookups>, since: string, state: R
           labels: market.labels ?? [],
           tickers: market.tickers ?? [],
           significance: market.significance ?? 0,
-          speakers: [...new Map((market.statements ?? []).map((s) => [s.entityId, { id: s.entityId, name: s.name, origin: s.origin, viaX: s.viaX }])).values()].slice(0, 4),
+          speakers: [...new Map((market.statements ?? []).filter((s) => !s.commentary).map((s) => [s.entityId ?? s.name, { id: s.entityId ?? s.name, name: s.name, role: s.role, origin: s.origin, viaX: s.viaX }])).values()].slice(0, 4),
           filings: (market.filings ?? []).length,
+          why: market.why ?? '',
+          companies: (market.companies ?? []).slice(0, 5),
+          developments: (market.developments ?? []).slice(-3),
+          reportedMoves: (market.reportedMoves ?? []).slice(-2),
+          // A card in the event list needs a real market event: not only commentary, not only a routine filing.
+          isEvent: !market.headlineOnlyCommentary && (market.kinds ?? []).some((k) => k !== 'filing'),
+          quotes: [] as any[],
         }
       : null,
   };
@@ -112,7 +127,12 @@ function loadItems(db: DB, clusters: Row[], since: string) {
   const states = new Map(all(db, `SELECT * FROM user_state WHERE cluster_id IN (${ids.join(',')})`).map((s) => [s.cluster_id, s]));
   const byCluster = new Map<number, Row[]>();
   for (const m of members) byCluster.set(m.cluster_id, [...(byCluster.get(m.cluster_id) ?? []), m]);
-  return clusters.map((c) => listItem(c, L, since, states.get(c.id), byCluster.get(c.id) ?? []));
+  const items = clusters.map((c) => listItem(c, L, since, states.get(c.id), byCluster.get(c.id) ?? []));
+  // Price data only if a quote provider is configured; never inferred from reports.
+  const tickers = [...new Set(items.flatMap((i) => i.market?.tickers ?? []))];
+  const q = new Map(quotesFor(db, tickers).map((x) => [x.ticker, x]));
+  for (const i of items) if (i.market) i.market.quotes = i.market.tickers.map((t) => q.get(t)).filter(Boolean);
+  return items;
 }
 
 function ftsClusterIds(db: DB, q: string): number[] {
@@ -321,9 +341,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   app.get('/api/clusters/:id', async (req, reply) => {
-    const id = Number((req.params as any).id);
-    const c = one(db, 'SELECT * FROM clusters WHERE id=?', id);
-    if (!c) return reply.code(404).send({ error: 'Meldung nicht gefunden' });
+    const requested = Number((req.params as any).id);
+    // Old ids of merged events still work (direct links, bookmarks).
+    const id = resolveClusterId(db, requested);
+    const c = id ? one(db, 'SELECT * FROM clusters WHERE id=?', id) : undefined;
+    if (!c || !id) return reply.code(404).send({ error: 'Meldung nicht gefunden' });
     const { since } = visitWindow(db, false);
     const L = lookups(db);
     const members = all(db, `SELECT * FROM posts WHERE cluster_id=? ORDER BY COALESCE(published_at, fetched_at)`, id);
@@ -349,7 +371,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         novelty: m.novelty,
         noveltyNote: m.novelty_note,
         revision: m.revision,
-        excerpt: truncate(m.content_text ?? '', m.kind === 'hn_comment' ? 600 : 700),
+        excerpt: isTitleEcho(m.content_text ?? '', m.title) ? '' : truncate(m.content_text ?? '', m.kind === 'hn_comment' ? 600 : 700),
         links: j<string[]>(m.links, []).slice(0, 12),
         meta: { statementBy: (meta.statementBy ?? []).map((id: string) => L.entities.get(id)?.name ?? id), viaX: !!meta.viaX, marketKinds: meta.marketKinds ?? [], filing: meta.filing ?? null, points: meta.points, comments: meta.comments, tag: meta.tag, repo: meta.repo, repoUrl: meta.repoUrl, version: meta.version, pdf: meta.pdf, alsoIn: meta.alsoIn, injectionSuspect: !!meta.injectionSuspect, copyOf: meta.copyOf, targetUrl: meta.targetUrl, prerelease: meta.prerelease },
       };
@@ -357,11 +379,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const events = all(db, `SELECT * FROM cluster_events WHERE cluster_id=? ORDER BY at`, id);
     const revisions = all(db, `SELECT r.* FROM post_revisions r JOIN posts p ON p.id=r.post_id WHERE p.cluster_id=? ORDER BY r.changed_at`, id);
     const docs = [...new Set(posts.flatMap((p) => [...p.links, p.meta.repoUrl].filter((l): l is string => typeof l === 'string' && /github\.com\/[^/]+\/[^/]+|docs\.|\/docs\/|readthedocs|huggingface\.co\/[^/]+\/[^/]+|arxiv\.org\/abs/.test(l))))].slice(0, 10);
-    return { ...item, summaryFull: j(c.summary, null), marketFull: j(c.market, {}), posts, events, revisions, docs, signature: c.signature };
+    const marketFull = j<MarketContext>(c.market, {});
+    return { ...item, redirectedFrom: requested !== id ? requested : null, evidenceFull: j(c.evidence, {}), quotes: quotesFor(db, marketFull.tickers ?? []), quotesEnabled: quotesEnabled(cfg), summaryFull: j(c.summary, null), marketFull, posts, events, revisions, docs, signature: c.signature };
   });
 
   app.post('/api/clusters/:id/read', async (req) => {
-    const id = Number((req.params as any).id);
+    const id = resolveClusterId(db, Number((req.params as any).id)) ?? Number((req.params as any).id);
     const read = (req.body as any)?.read !== false;
     const sig = one(db, 'SELECT signature FROM clusters WHERE id=?', id)?.signature ?? '';
     run(db, `INSERT INTO user_state(cluster_id, read_at, read_signature) VALUES(?,?,?) ON CONFLICT(cluster_id) DO UPDATE SET read_at=excluded.read_at, read_signature=excluded.read_signature`, id, read ? nowIso() : null, read ? sig : null);
@@ -369,7 +392,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   app.post('/api/clusters/:id/bookmark', async (req) => {
-    const id = Number((req.params as any).id);
+    const id = resolveClusterId(db, Number((req.params as any).id)) ?? Number((req.params as any).id);
     const on = (req.body as any)?.on !== false;
     run(db, `INSERT INTO user_state(cluster_id, bookmarked_at) VALUES(?,?) ON CONFLICT(cluster_id) DO UPDATE SET bookmarked_at=excluded.bookmarked_at`, id, on ? nowIso() : null);
     return { ok: true };
@@ -400,37 +423,95 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       `SELECT * FROM clusters WHERE status='active' AND json_extract(market, '$.kinds[0]') IS NOT NULL
          AND EXISTS (SELECT 1 FROM json_each(topic_ids) WHERE value = 'boerse') AND last_updated_at > ?
          ${kind ? `AND EXISTS (SELECT 1 FROM json_each(market, '$.kinds') WHERE value = ?)` : ''}
-       ORDER BY score DESC LIMIT 150`,
+       ORDER BY score DESC LIMIT 200`,
       ...(kind ? [from, kind] : [from]),
     );
-    const items = loadItems(db, rows, since);
+    const items = loadItems(db, rows, since).filter((i) => i.market?.isEvent);
     // Market significance first, then the general (explained) relevance.
     return items.sort((a, b) => (b.market?.significance ?? 0) * 1.2 + b.score - ((a.market?.significance ?? 0) * 1.2 + a.score));
   }
 
+  /** Statements grouped per speaker and event: several reports about the same remark are one entry. */
   function statementList(db: DB, from: string, watchedOnly: boolean) {
     const watched = new Set(all(db, 'SELECT id FROM entities WHERE watched=1').map((r) => r.id));
     const rows = all(db, `SELECT id, title, market, last_updated_at FROM clusters WHERE status='active' AND json_array_length(market, '$.statements') > 0 AND last_updated_at > ?`, from);
-    const out: any[] = [];
-    const seen = new Set<string>();
+    const groups = new Map<string, any>();
     for (const r of rows) {
       for (const s of j<MarketContext>(r.market, {}).statements ?? []) {
-        if (watchedOnly && !watched.has(s.entityId)) continue;
+        if (watchedOnly && !(s.entityId && watched.has(s.entityId))) continue;
         if (s.at && s.at < from) continue;
-        const key = `${s.entityId}:${r.id}:${s.origin}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({ ...s, clusterId: r.id, clusterTitle: r.title, watched: watched.has(s.entityId) });
+        const key = `${s.entityId ?? s.name}:${r.id}`;
+        let g = groups.get(key);
+        if (!g) {
+          g = { key, entityId: s.entityId, name: s.name, role: s.role, watched: !!(s.entityId && watched.has(s.entityId)), clusterId: r.id, clusterTitle: r.title, origin: 'reported', viaX: false, quote: null, url: null, about: [], context: s.title, firstAt: s.at, lastAt: s.at, reports: [] };
+          groups.set(key, g);
+        }
+        if (s.origin === 'own') {
+          g.origin = 'own';
+          g.quote = s.quote ?? g.quote;
+          g.url = s.url;
+        }
+        g.viaX ||= s.viaX;
+        g.about = [...new Set([...g.about, ...(s.about ?? [])])];
+        if (s.at && (!g.firstAt || s.at < g.firstAt)) {
+          g.firstAt = s.at;
+          g.context = s.title;
+        }
+        if (s.at && (!g.lastAt || s.at > g.lastAt)) g.lastAt = s.at;
+        if (!g.reports.some((x: any) => x.postId === s.postId)) g.reports.push({ postId: s.postId, publisher: s.publisher, at: s.at, title: s.title, url: s.url, origin: s.origin });
       }
     }
-    return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    return [...groups.values()]
+      .map((g) => ({ ...g, reports: g.reports.sort((a: any, b: any) => String(a.at).localeCompare(String(b.at))) }))
+      .sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
+  }
+
+  /** Short, understandable reason for a failing source. */
+  function friendlyError(raw: string | null): string {
+    const e = String(raw ?? '');
+    if (/EPROTO|SSL|TLS|handshake/i.test(e)) return 'Server lehnt die verschlüsselte Verbindung ab – neuer Versuch folgt automatisch';
+    if (/Zeitüberschreitung|timeout|ETIMEDOUT/i.test(e)) return 'Zeitüberschreitung – neuer Versuch folgt automatisch';
+    if (/ENOTFOUND|EAI_AGAIN/i.test(e)) return 'Adresse nicht auflösbar (DNS)';
+    if (/ECONNREFUSED|ECONNRESET/i.test(e)) return 'Verbindung abgebrochen – neuer Versuch folgt automatisch';
+    const http = e.match(/HTTP (\d{3})/);
+    if (http) return `Server antwortet mit HTTP ${http[1]}`;
+    if (/kein RSS|Feed-Format/i.test(e)) return 'Antwort ist kein gültiger Feed';
+    return e.slice(0, 120) || 'Fehler';
+  }
+
+  function ingestStatus() {
+    const enabled = all(db, `SELECT id, name, kind, connection, last_error, last_success_at, consecutive_failures FROM sources WHERE enabled=1`);
+    const lastSuccessAt = enabled.map((s) => s.last_success_at).filter(Boolean).sort().pop() ?? null;
+    const problems = enabled
+      .filter((s) => !['connected', 'pending'].includes(s.connection))
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        connection: s.connection,
+        message: s.connection === 'needs_credentials' ? 'Zugang fehlt' : s.connection === 'budget_exhausted' ? 'Budget erreicht' : friendlyError(s.last_error),
+        lastSuccessAt: s.last_success_at,
+      }));
+    const stale = enabled.filter((s) => s.connection === 'connected' && s.last_success_at && Date.now() - Date.parse(s.last_success_at) > 6 * 3600_000).map((s) => ({ id: s.id, name: s.name, lastSuccessAt: s.last_success_at }));
+    return {
+      lastSuccessAt,
+      lastCycleAt: one(db, `SELECT last_finished_at FROM jobs WHERE name='cycle'`)?.last_finished_at ?? null,
+      running: jobs.state.running,
+      phase: jobs.state.phase,
+      sourcesOk: enabled.filter((s) => s.connection === 'connected').length,
+      sourcesTotal: enabled.length,
+      problems,
+      stale,
+      xConnected: one(db, `SELECT connection FROM sources WHERE id='x-watchlist'`)?.connection === 'connected',
+      quotes: { enabled: quotesEnabled(cfg), provider: cfg.quotes.provider },
+      llm: llmEnabled(cfg),
+    };
   }
 
   app.get('/api/markets', async (req) => {
     const qs = req.query as Record<string, string>;
     const days = Math.min(Number(qs.days ?? 7), 60);
     const from = new Date(Date.now() - days * DAY).toISOString();
-    const { since } = visitWindow(db, false);
+    const { since, firstVisit } = visitWindow(db, false);
     const filings = all(
       db,
       `SELECT p.id, p.title, p.url, p.published_at, p.meta, p.cluster_id FROM posts p JOIN sources s ON s.id = p.source_id
@@ -438,19 +519,33 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       from,
     ).map((p) => {
       const m = j<any>(p.meta, {});
-      return { id: p.id, clusterId: p.cluster_id, title: p.title, url: p.url, at: p.published_at, company: m.publisher, ticker: m.ticker ?? null, items: m.filing?.items ?? [], kinds: m.marketKinds ?? [] };
+      return { id: p.id, clusterId: p.cluster_id, title: p.title, url: p.url, at: p.published_at, company: m.publisher, ticker: m.ticker ?? null, items: (m.filing?.items ?? []).map((i: string) => ({ code: i, label: SEC_ITEMS[i]?.label ?? '' })), kinds: m.marketKinds ?? [] };
     });
-    const xSource = one(db, `SELECT connection FROM sources WHERE id='x-watchlist'`);
+    const all7 = marketEvents(db, from, since);
+    const kindCounts: Record<string, number> = {};
+    for (const e of all7) for (const k of e.market?.labels ?? []) kindCounts[k] = (kindCounts[k] ?? 0) + 1;
+    const events = qs.kind ? marketEvents(db, from, since, qs.kind) : all7;
+    // Highlights: new or materially updated since the last visit (at least the last 48 hours), most significant first.
+    const hFrom = new Date(Math.min(Date.parse(since), Date.now() - 2 * DAY)).toISOString();
+    const highlights = (Date.parse(hFrom) < Date.parse(from) ? marketEvents(db, hFrom, since) : all7)
+      .filter((e) => e.isNew || e.updatedSince || e.lastUpdatedAt > hFrom)
+      .filter((e) => e.isNew || e.updatedSince || firstVisit)
+      .slice(0, 6);
+    const statements = statementList(db, from, qs.all !== '1').slice(0, 60);
     return {
       days,
-      events: marketEvents(db, from, since, qs.kind || undefined).slice(0, 60),
-      statements: statementList(db, from, qs.all !== '1').slice(0, 80),
+      since,
+      firstVisit,
+      status: ingestStatus(),
+      highlights,
+      events: events.slice(0, 60),
+      kindCounts,
+      statements,
       filings,
-      xConnected: xSource?.connection === 'connected',
+      counts: { events: all7.length, statements: statements.length, filings: filings.length },
       topicEnabled: Boolean(one(db, `SELECT enabled FROM topics WHERE id='boerse'`)?.enabled),
     };
   });
-
   // ------------------------------------------------------------ timeline
   app.get('/api/timeline', async (req) => {
     const qs = req.query as Record<string, string>;
@@ -765,4 +860,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   }
   return app;
 }
+
+
+
 

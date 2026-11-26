@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import type { ClusterItem } from '../types';
 import { ClaimBadge, VerificationBadge, ReasonList } from './bits';
+import { evidenceTone } from './EventCard';
 import { fmtDate, relTime } from '../util';
 
 interface Props {
@@ -24,7 +25,13 @@ export const ClusterRow = memo(function ClusterRow({ item, selected, onSelect, o
       <button type="button" className="row-main" onClick={() => onSelect(item.id)} aria-label={`${item.title} öffnen`}>
         <div className="row-top">
           <ClaimBadge claim={item.claimType} />
-          <VerificationBadge v={item.verification} />
+          {item.evidence ? (
+            <span className={`ev-label ${evidenceTone(item.evidence.level)}`} title={item.evidence.detail}>
+              {item.evidence.label}
+            </span>
+          ) : (
+            <VerificationBadge v={item.verification} />
+          )}
           {item.isNew && <span className="flag flag-new">Neu</span>}
           {item.updatedSince && <span className="flag flag-upd">Neue Infos</span>}
           {item.changedSinceRead && !item.isNew && <span className="flag flag-upd">Seit Lesen ergänzt</span>}

@@ -1,7 +1,7 @@
 import type { DB } from './db.ts';
 import { getPref, setPref, nowIso, run, one } from './db.ts';
 
-export const SEED_VERSION = 2;
+export const SEED_VERSION = 3;
 
 export const DEFAULT_TOPICS = [
   {
@@ -258,6 +258,44 @@ export const COVERAGE_GAPS = [
   { name: 'Paywall-Medien (Bloomberg, Reuters, WSJ, FT)', checked: '2026-11-26', detail: 'Keine freien Feeds; erscheinen nur als Schlagzeilen über Google News.' },
 ];
 
+/** Seed v3: people whose statements move tech markets, and which companies people speak for. */
+const AFFILIATIONS: Record<string, string[]> = {
+  'elon-musk': ['tesla', 'spacex', 'xai'],
+  'jensen-huang': ['nvidia'],
+  'tim-cook': ['apple'],
+  'satya-nadella': ['microsoft'],
+  'sundar-pichai': ['google'],
+  'mark-zuckerberg': ['meta'],
+  'andy-jassy': ['amazon'],
+  'jeff-bezos': ['amazon'],
+  'lisa-su': ['amd'],
+  'sam-altman': ['openai'],
+  'robyn-denholm': ['tesla'],
+  'demis-hassabis': ['google-deepmind', 'google'],
+  'dario-amodei': ['anthropic'],
+  'masayoshi-son': ['softbank'],
+};
+
+const ENTITIES_V3: (typeof MARKET_ENTITIES)[number][] = [
+  {
+    id: 'donald-trump',
+    type: 'person',
+    name: 'Donald Trump',
+    aliases: ['President Trump'],
+    role: 'US-Präsident',
+    topics: ['boerse'],
+    x_handle: 'realDonaldTrump',
+    watched: true,
+    reason: 'Aussagen zu Zöllen, Exportkontrollen und einzelnen Tech-Konzernen bewegen Kurse. Postet vor allem auf Truth Social (kein offizieller Feed angebunden).',
+    evidence: [{ method: 'Offizielle Website', url: 'https://www.whitehouse.gov' }],
+  },
+];
+
+function seedV3(db: DB, now: string) {
+  for (const e of ENTITIES_V3) insertEntity(db, e, now);
+  for (const [id, orgs] of Object.entries(AFFILIATIONS)) run(db, 'UPDATE entities SET orgs=? WHERE id=?', JSON.stringify(orgs), id);
+}
+
 function insertEntity(db: DB, e: (typeof MARKET_ENTITIES)[number], now: string) {
   const verification = [...(e.evidence ?? []).map((v) => ({ ...v, result: 'Identität über offizielle Quelle belegt', at: '2026-11-26' })), ...(e.extraEvidence ?? []).map((v) => ({ ...v, at: '2026-11-26' }))];
   run(
@@ -299,7 +337,9 @@ export function seed(db: DB) {
     }
     for (const s of MARKET_SOURCES) insertSource(db, s, now);
   }
+  if (current < 3) seedV3(db, now);
   setPref(db, 'seed_version', SEED_VERSION);
 }
+
 
 

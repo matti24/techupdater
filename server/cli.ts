@@ -20,17 +20,15 @@ if (cmd === 'ingest') {
   }
   console.log(`Diskussionen: ${JSON.stringify(r.discussions)} · Analyse: ${JSON.stringify(r.analysis)} · ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 } else if (cmd === 'recluster') {
-  const { processPending } = await import('./pipeline/cluster.ts');
-  const { rankClusters } = await import('./pipeline/rank.ts');
+  const { dedupePosts, rebuildClustersStable } = await import('./pipeline/maintenance.ts');
   const { analyzeClusters } = await import('./pipeline/analyze.ts');
-  db.exec(`DELETE FROM clusters; DELETE FROM cluster_events; DELETE FROM sqlite_sequence WHERE name IN ('clusters','cluster_events');
-           UPDATE posts SET cluster_id=NULL, processed_hash=NULL, novelty=NULL, novelty_note=NULL, meta=json_remove(meta,'$.copyOf');`);
-  const touched = processPending(db);
-  rankClusters(db);
+  const { rankClusters } = await import('./pipeline/rank.ts');
+  const removed = dedupePosts(db);
+  const r = rebuildClustersStable(db);
   const a = await analyzeClusters(db, cfg);
   rankClusters(db);
-  console.log(`${touched.size} Cluster neu gebildet · Analyse: ${JSON.stringify(a)}`);
-} else {
+  console.log(`${removed} doppelte Beiträge zusammengeführt · ${r.clusters} Cluster (${r.kept} mit bisheriger ID, ${r.aliases} Weiterleitungen) · Analyse: ${JSON.stringify(a)}`);} else {
   console.log('Verwendung: node server/cli.ts ingest [sourceId …] | recluster');
 }
 db.close();
+

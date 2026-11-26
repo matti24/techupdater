@@ -2,7 +2,16 @@ import type { Connector, RawItem, ConnectorContext } from './types.ts';
 import { parseFeed } from './feeds.ts';
 import { all } from '../db.ts';
 import { SEC_ITEMS } from '../pipeline/market.ts';
-import { htmlToText } from '../pipeline/text.ts';
+import { htmlToText, cleanText } from '../pipeline/text.ts';
+
+/** Readable SEC summary: filing date, accession number and the official item descriptions – no markup. */
+export function secSummary(rawSummary: string): string {
+  const s = cleanText(rawSummary);
+  const filed = s.match(/Filed:\s*(\d{4}-\d{2}-\d{2})/)?.[1];
+  const acc = s.match(/AccNo:\s*([\d-]+)/)?.[1];
+  const items = [...s.matchAll(/Item (\d\.\d\d):\s*(.+?)(?=\s*Item \d\.\d\d:|$)/g)].map((m) => `Item ${m[1]}: ${m[2].trim()}`);
+  return [filed ? `Eingereicht: ${filed}` : '', acc ? `Aktenzeichen: ${acc}` : '', ...items].filter(Boolean).join(' · ');
+}
 
 // ---------------------------------------------------------------- Google News search (headline aggregator)
 
@@ -116,7 +125,7 @@ export const secConnector: Connector = {
           url: e.url,
           title: `${c.name}${c.ticker ? ` (${c.ticker})` : ''} – ${form}: ${labels.length ? labels.join('; ') : 'Pflichtmitteilung'}`,
           author: c.name,
-          text: `${c.name} hat bei der SEC ein Formular ${form} eingereicht. ${labels.length ? `Gemeldete Punkte: ${labels.join('; ')}.` : ''} ${htmlToText(e.html).replace(/\s+/g, ' ').slice(0, 400)}`,
+          text: `${c.name} hat bei der SEC ein Formular ${form} eingereicht.${labels.length ? ` Gemeldete Punkte: ${labels.join('; ')}.` : ''} ${secSummary(e.html).slice(0, 500)}`.trim(),
           publishedAt: e.updated ?? e.published,
           eventDate: e.updated ?? e.published,
           kind: 'article',
@@ -136,5 +145,6 @@ export const secConnector: Connector = {
 export function filingOf(meta: Record<string, any>) {
   return meta?.filing ? (meta.filing as { form: string; items: string[]; accession: string }) : null;
 }
+
 
 

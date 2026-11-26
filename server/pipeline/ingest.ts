@@ -4,7 +4,7 @@ import { all, one, run, nowIso, j, tx } from '../db.ts';
 import type { SafeFetch } from '../net/fetcher.ts';
 import { getConnector } from '../connectors/registry.ts';
 import type { RawItem, ConnectorResult } from '../connectors/types.ts';
-import { htmlToText, canonicalUrl, sha1, truncate, looksLikeInjection } from './text.ts';
+import { htmlToText, canonicalUrl, sha1, truncate, looksLikeInjection, titleKey } from './text.ts';
 
 const MAX_STORED_CHARS = 6000;
 
@@ -42,18 +42,30 @@ export function upsertItems(db: DB, source: Row, items: RawItem[], removedExtern
       if (!existing) {
         // Cross-source duplicate: the same URL already ingested via another feed (e.g. two Google blogs).
         const dup = one(db, `SELECT id, meta FROM posts WHERE canonical_url = ? AND status <> 'removed' AND kind <> 'hn_story'`, canonical);
-        if (dup && it.kind !== 'hn_story' && it.kind !== 'hn_comment') {
-          const m = j<Record<string, any>>(dup.meta, {});
+        const key = titleKey(title);
+        // Same headline from the same publisher via another feed or another search query (Google News assigns
+        // different article ids per query) – one article, not a second source.
+        const dupTitle =
+          !dup && !meta.filing && it.kind !== 'hn_story' && it.kind !== 'hn_comment' && key.length >= 20
+            ? all(db, `SELECT p.id, p.meta, p.source_id FROM posts p WHERE p.title_key = ? AND p.status <> 'removed' AND p.kind NOT IN ('hn_story','hn_comment')`, key).find((p) => {
+                const pm = j<Record<string, any>>(p.meta, {});
+                const pub = pm.publisher ?? one(db, 'SELECT publisher FROM sources WHERE id=?', p.source_id)?.publisher;
+                return pub && pub === (meta.publisher ?? source.publisher);
+              })
+            : undefined;
+        const same = dup && it.kind !== 'hn_story' && it.kind !== 'hn_comment' ? dup : dupTitle;
+        if (same) {
+          const m = j<Record<string, any>>(same.meta, {});
           m.alsoIn = [...new Set([...(m.alsoIn ?? []), source.name])];
-          run(db, 'UPDATE posts SET meta = ? WHERE id = ?', JSON.stringify(m), dup.id);
+          run(db, 'UPDATE posts SET meta = ? WHERE id = ?', JSON.stringify(m), same.id);
           stats.duplicates++;
           continue;
         }
         const r = run(
           db,
-          `INSERT INTO posts(source_id,external_id,url,canonical_url,title,author,content_text,content_hash,published_at,event_date,fetched_at,updated_at,kind,meta,links)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-          source.id, it.externalId, it.url, canonical, title, truncate(it.author ?? '', 200), text, hash, it.publishedAt ?? null, it.eventDate ?? null, now, now, it.kind, JSON.stringify(meta), JSON.stringify(links),
+          `INSERT INTO posts(source_id,external_id,url,canonical_url,title,title_key,author,content_text,content_hash,published_at,event_date,fetched_at,updated_at,kind,meta,links)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          source.id, it.externalId, it.url, canonical, title, key, truncate(it.author ?? '', 200), text, hash, it.publishedAt ?? null, it.eventDate ?? null, now, now, it.kind, JSON.stringify(meta), JSON.stringify(links),
         );
         ftsUpsert(db, Number(r.lastInsertRowid), title, text, it.author ?? '');
         stats.newItems++;
@@ -70,8 +82,8 @@ export function upsertItems(db: DB, source: Row, items: RawItem[], removedExtern
         run(db, 'INSERT INTO post_revisions(post_id,changed_at,old_title,old_excerpt,old_hash,note) VALUES(?,?,?,?,?,?)', existing.id, now, existing.title, truncate(existing.content_text, 800), existing.content_hash, note);
         run(
           db,
-          `UPDATE posts SET title=?, content_text=?, content_hash=?, url=?, links=?, meta=?, updated_at=?, revision=revision+1, status='active' WHERE id=?`,
-          title, text, hash, it.url, JSON.stringify(links), JSON.stringify({ ...oldMeta, ...meta, lastRevisionNote: note }), now, existing.id,
+          `UPDATE posts SET title=?, title_key=?, content_text=?, content_hash=?, url=?, links=?, meta=?, updated_at=?, revision=revision+1, status='active' WHERE id=?`,
+          title, titleKey(title), text, hash, it.url, JSON.stringify(links), JSON.stringify({ ...oldMeta, ...meta, lastRevisionNote: note }), now, existing.id,
         );
         ftsUpsert(db, existing.id, title, text, it.author ?? '');
         stats.updatedItems++;
@@ -164,3 +176,4 @@ export async function runSource(db: DB, cfg: AppConfig, fetch: SafeFetch, source
 export function dueSources(db: DB): Row[] {
   return all(db, `SELECT id FROM sources WHERE enabled=1 AND (next_run_at IS NULL OR next_run_at <= ?) ORDER BY next_run_at`, nowIso());
 }
+

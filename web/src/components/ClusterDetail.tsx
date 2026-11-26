@@ -3,7 +3,17 @@ import type { ClusterDetail as Detail, PostView, SummaryFull } from '../types';
 import { api } from '../api';
 import { ClaimBadge, VerificationBadge, NoveltyBadge, ReasonList, Cite, ExternalLink, ROLE_LABEL, TierBadge, CLAIM_LABEL, VERIFICATION } from './bits';
 import { OriginBadge } from './Statements';
+import { QuoteLine, evidenceTone } from './EventCard';
+import { setParam } from '../util';
 import { fmtDate, fmtDateTime, hostOf, navigate, relTime } from '../util';
+
+/** Excerpt that merely repeats the headline. */
+function sameText(a: string, b: string) {
+  const n = (x: string) => x.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const x = n(a);
+  const y = n(b);
+  return !x || x === y || y.startsWith(x) || (x.startsWith(y) && x.length - y.length < 25);
+}
 
 const DISAGREEMENT: Record<string, string> = {
   genuine: 'Echter inhaltlicher Widerspruch',
@@ -54,9 +64,11 @@ export function ClusterDetailPane({ id, onClose, onChanged }: Props) {
       .then((x) => {
         if (!alive) return;
         setD(x);
+        // An old id of a merged event: keep the link working and show the current id in the address.
+        if (x.id !== id) setParam('c', String(x.id));
         scrollRef.current?.scrollTo({ top: 0 });
         if (!x.read || x.changedSinceRead) {
-          api.post(`/api/clusters/${id}/read`, { read: true }).then(() => onChanged({ id, read: true }));
+          api.post(`/api/clusters/${x.id}/read`, { read: true }).then(() => onChanged({ id: x.id, read: true }));
         }
       })
       .catch((e) => alive && setErr(e.message));
@@ -138,7 +150,13 @@ export function ClusterDetailPane({ id, onClose, onChanged }: Props) {
         <div className="detail-pad">
           <div className="detail-badges">
             <ClaimBadge claim={d.claimType} />
-            <VerificationBadge v={d.verification} />
+            {d.evidence ? (
+              <span className={`ev-label ${evidenceTone(d.evidence.level)}`} title={d.evidence.detail}>
+                {d.evidence.label}
+              </span>
+            ) : (
+              <VerificationBadge v={d.verification} />
+            )}
             <TierBadge tier={d.relevance.tier} />
           </div>
           <h2 className="detail-title">{d.title}</h2>
@@ -173,9 +191,26 @@ export function ClusterDetailPane({ id, onClose, onChanged }: Props) {
             </div>
           )}
 
+          {d.evidenceFull?.label && (
+            <section className={`block evidence-block ${evidenceTone(d.evidenceFull.level)}`}>
+              <h4 className="block-h">Beleglage</h4>
+              <div className="ev-main">{d.evidenceFull.label}</div>
+              {d.evidenceFull.detail && <div className="fine">{d.evidenceFull.detail}</div>}
+              {(d.evidenceFull.primary?.length ?? 0) > 0 && (
+                <ul className="primary-list">
+                  {d.evidenceFull.primary!.map((p) => (
+                    <li key={p.postId}>
+                      <ExternalLink href={p.url}>{p.label} ↗</ExternalLink> <Cite ids={[p.postId]} index={numbering} onJump={jump} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
           {d.marketFull && (d.marketFull.kinds?.length || d.marketFull.statements?.length || d.marketFull.filings?.length) ? (
             <section className="block market-block">
-              <h4 className="block-h">Börsenkontext</h4>
+              <h4 className="block-h">Börsenbezug</h4>
               <div className="mkt">
                 {(d.marketFull.labels ?? []).map((l) => (
                   <span key={l} className="mkt-kind">
@@ -189,32 +224,58 @@ export function ClusterDetailPane({ id, onClose, onChanged }: Props) {
                   </span>
                 ))}
               </div>
+              {d.marketFull.why && <p className="why">{d.marketFull.why}</p>}
+              <div className="kurs">
+                <strong className="fine">Kurs:</strong>{' '}
+                {d.quotes.length ? (
+                  d.quotes.map((q) => <QuoteLine key={q.ticker} q={q} />)
+                ) : (
+                  <span className="fine">{d.quotesEnabled ? 'Keine aktuellen Kursdaten für diese Ticker.' : 'Keine Kursdaten angebunden – es wird kein Kurs angezeigt.'}</span>
+                )}
+              </div>
+              {(d.marketFull.reportedMoves ?? []).map((m) => (
+                <div key={m.postId} className="fine">
+                  Kursbewegung laut {m.publisher} ({fmtDateTime(m.at)}): „{m.text}“ <Cite ids={[m.postId]} index={numbering} onJump={jump} />
+                </div>
+              ))}
+              {((d.marketFull.reportedMoves ?? []).length > 0 || d.quotes.length > 0) && (
+                <p className="fine">Zeitliche Nähe zwischen Meldung und Kursbewegung belegt keinen ursächlichen Zusammenhang.</p>
+              )}
               {(d.marketFull.statements ?? []).length > 0 && (
-                <ul className="statements compact">
-                  {d.marketFull.statements!.map((s) => (
-                    <li key={`${s.entityId}-${s.postId}-${s.origin}`}>
-                      <div className="st-head">
-                        <strong className="st-name">{s.name}</strong>
+                <>
+                  <h5 className="sub-h">Aussagen</h5>
+                  <ul className="statements compact">
+                    {d.marketFull.statements!.map((s) => (
+                      <li key={`${s.entityId ?? s.name}-${s.postId}-${s.origin}`}>
+                        <div className="st-head">
+                          <strong className="st-name">{s.name}</strong>
+                          {s.role ? <span className="fine">{s.role}</span> : null}
+                          <span className="mono fine st-time">{fmtDateTime(s.at)}</span>
+                        </div>
                         <OriginBadge origin={s.origin} viaX={s.viaX} />
+                        {s.origin === 'own' && s.quote ? (
+                          <blockquote className="st-quote">„{s.quote}“</blockquote>
+                        ) : (
+                          <div className="fine">
+                            {s.title} · {s.publisher}
+                          </div>
+                        )}
+                        {(s.about?.length ?? 0) > 0 && <div className="fine">Spricht über: {s.about!.join(', ')}</div>}
                         <Cite ids={[s.postId]} index={numbering} onJump={jump} />
-                      </div>
-                      <div className="fine">
-                        {s.title} · {s.publisher}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
+                      </li>
+                    ))}
+                  </ul>
+                </>
               )}
               {(d.marketFull.filings ?? []).map((f) => (
                 <div key={f.postId} className="fine">
                   SEC-Pflichtmitteilung von {f.company}: {f.items.join('; ') || '8-K'} · <ExternalLink href={f.url}>EDGAR ↗</ExternalLink>
                 </div>
               ))}
-              <p className="fine">Ereignistypen werden aus Schlagzeilen bzw. SEC-Item-Nummern abgeleitet. Kurse werden nicht live abgerufen.</p>
+              <p className="fine">Ereignistypen stammen aus Schlagzeilen bzw. SEC-Item-Nummern.</p>
             </section>
           ) : null}
-
-          {s && <SummaryBlock s={s} numbering={numbering} jump={jump} hasReactions={g.reactions.length > 0 || g.reports.length > 0} />}
+          {s && <SummaryBlock s={s} title={d.title} numbering={numbering} jump={jump} hasReactions={g.reactions.length > 0 || g.reports.length > 0} />}
 
           <section className="block">
             <h4 className="block-h">Warum ist das relevant?</h4>
@@ -285,7 +346,8 @@ export function ClusterDetailPane({ id, onClose, onChanged }: Props) {
   );
 }
 
-function SummaryBlock({ s, numbering, jump, hasReactions }: { s: SummaryFull; numbering: Map<number, number>; jump: (id: number) => void; hasReactions: boolean }) {
+function SummaryBlock({ s, title, numbering, jump, hasReactions }: { s: SummaryFull; title: string; numbering: Map<number, number>; jump: (id: number) => void; hasReactions: boolean }) {
+  const echo = s.summaryKind === 'source_excerpt' && sameText(s.summary, title);
   const ai = s.method === 'llm';
   const showPositions = s.positions.length > 0 || ['genuine', 'different_conditions', 'definitional'].includes(s.disagreement.kind) || (s.disagreement.kind === 'not_assessed' && hasReactions);
   return (
@@ -296,7 +358,7 @@ function SummaryBlock({ s, numbering, jump, hasReactions }: { s: SummaryFull; nu
           {ai ? `KI-Zusammenfassung · ${s.model ?? ''}` : `Quellenauszug${s.summarySource ? ` · ${s.summarySource}` : ''} · keine KI aktiv`}
           {!ai && s.summaryPostId && numbering.has(s.summaryPostId) && <Cite ids={[s.summaryPostId]} index={numbering} onJump={jump} />}
         </div>
-        <p className="lead">{s.summary}</p>
+        {echo ? <p className="fine">Die Quellen enthalten keinen Text über die Schlagzeile hinaus.</p> : <p className="lead">{s.summary}</p>}
       </section>
       {s.significance && (
         <section className={`block layer ${s.significanceKind === 'ai' ? 'layer-ai' : 'layer-rule'}`}>
@@ -445,3 +507,5 @@ function SourceCard({ p, n, highlight }: { p: PostView; n?: number; highlight: b
     </div>
   );
 }
+
+

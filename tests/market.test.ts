@@ -25,10 +25,10 @@ test('market event kinds are detected from headlines', () => {
 test('statements are only attributed when name and verb belong together', () => {
   const db = testDb();
   const persons = all(db, `SELECT * FROM entities WHERE type='person'`);
-  assert.deepEqual(reportedStatement('Elon Musk Says Every American Child Will Receive Two SpaceX Shares', '', persons)?.entityIds, ['elon-musk']);
-  assert.deepEqual(reportedStatement('SpaceX, Musk pledge to donate a share each to Trump Accounts', '', persons)?.entityIds, ['elon-musk']);
+  assert.deepEqual(reportedStatement('Elon Musk Says Every American Child Will Receive Two SpaceX Shares', '', persons)?.speakers.map((s) => s.entityId), ['elon-musk']);
+  assert.deepEqual(reportedStatement('SpaceX, Musk pledge to donate a share each to Trump Accounts', '', persons)?.speakers.map((s) => s.entityId), ['elon-musk']);
   assert.equal(reportedStatement("Analyst says Elon Musk's Tesla is overvalued", '', persons), null);
-  assert.deepEqual(reportedStatement('Demand is insane, said Jensen Huang on the call', '', persons)?.entityIds, ['jensen-huang']);
+  assert.deepEqual(reportedStatement('Demand is insane, said Jensen Huang on the call', '', persons)?.speakers.map((s) => s.entityId), ['jensen-huang']);
   assert.equal(reportedStatement('Musk wrote on X that the merger is a good idea', '', persons)?.viaX, true);
 });
 
@@ -57,9 +57,13 @@ test('coverage of one company story by many outlets forms one cluster; syndicate
   assert.equal(copy.novelty, 'repeat', 'identical syndicated headline is a copy');
   const rel = j<any>(story.relevance, {});
   assert.ok(rel.reasons.some((r: any) => r.factor === 'market' && /Fusion\/Übernahme/.test(r.detail) && /TSLA/.test(r.detail)));
-  const conf = rel.reasons.find((r: any) => r.factor === 'confirmation' && /unabhängige/.test(r.label));
-  assert.ok(conf && !/Yahoo Finance.*Yahoo Finance/.test(conf.detail));
-  assert.equal(story.verification, 'corroborated');
+  // Media talk about talks is not a confirmation of the merger itself.
+  const ev = j<any>(story.evidence, {});
+  assert.match(ev.label, /Mehrere Medien berichten über Gespräche/);
+  assert.equal(ev.speculative, true);
+  assert.ok(!ev.origins.includes('The Motley Fool') || !ev.origins.includes('Yahoo Finance') || ev.origins.length <= 3, 'syndicated copy is not a separate origin');
+  assert.equal(story.verification, 'unclear');
+  assert.ok(rel.reasons.some((r: any) => r.factor === 'confirmation' && /Gespräche/.test(r.label)));
 });
 
 test('reported statements of watched people are surfaced with their origin, never as verified quotes', () => {
@@ -140,8 +144,8 @@ test('/api/markets returns market events, statements and filings', async () => {
   const app = await buildApp({ db, cfg, fetch, jobs: createJobRunner(db, cfg, fetch) });
   const r = (await app.inject({ method: 'GET', url: '/api/markets?days=7', headers: { host: '127.0.0.1' } })).json();
   assert.ok(r.events.some((e: any) => e.market?.labels.includes('Fusion/Übernahme')));
-  assert.ok(r.statements.some((s: any) => s.name === 'Elon Musk' && s.origin === 'reported'));
-  assert.equal(r.xConnected, false);
+  assert.ok(r.statements.some((s: any) => s.name === 'Elon Musk' && s.origin === 'reported' && s.reports.length >= 1));
+  assert.equal(r.status.xConnected, false);
   const b = (await app.inject({ method: 'GET', url: '/api/briefing', headers: { host: '127.0.0.1' } })).json();
   assert.ok(b.market.items.length >= 1);
   assert.ok(b.market.statements.length >= 1);
@@ -158,9 +162,11 @@ test('SEC filings of different companies are never merged by their similar title
 test('ambiguous words do not create market events or statements', () => {
   const db = testDb();
   const persons = all(db, `SELECT * FROM entities WHERE type='person'`);
-  assert.deepEqual(marketKinds('OpenAI says heavy users may hit limits sooner as it merges Chat and Work'), []);
+  assert.deepEqual(marketKinds('OpenAI says heavy users may hit limits sooner as it merges Chat and Work', { orgsInTitle: 1 }), ['product'], 'product consolidation, not M&A');
   assert.deepEqual(marketKinds('A benchmark for robot data acquisition'), []);
   assert.deepEqual(marketKinds("If SpaceX and Tesla Merge Next Year, Here's What $5,000 Could Be Worth"), ['merger']);
   assert.equal(reportedStatement('I hate that Jensen Huang is back at Nvidia', '', persons), null);
-  assert.deepEqual(reportedStatement('Huang Tells Staff He Is in Therapy', '', persons)?.entityIds, ['jensen-huang']);
+  assert.deepEqual(reportedStatement('Huang Tells Staff He Is in Therapy', '', persons)?.speakers.map((s) => s.entityId), ['jensen-huang']);
 });
+
+

@@ -48,11 +48,11 @@ export function computeRelevance(cluster: Row, members: Row[], sources: Map<stri
 
   // 1b) market relevance (only when the Börse topic is active)
   const market = j<MarketContext>(cluster.market, {});
-  if (topics.has('boerse') && market.kinds?.length) {
+  if (topics.has('boerse') && market.kinds?.length && !market.headlineOnlyCommentary) {
     const who = (market.companies ?? []).map((c) => (c.ticker ? `${c.name} (${c.ticker})` : c.name)).slice(0, 4).join(', ');
     reasons.push({ factor: 'market', label: 'Börsenrelevant', detail: `${(market.labels ?? []).join(', ')}${who ? ` · ${who}` : ''}`, effect: 'up', weight: Math.min(3, market.significance ?? 1) });
   }
-  const watchedStatements = (market.statements ?? []).filter((s) => watched.has(s.entityId));
+  const watchedStatements = (market.statements ?? []).filter((s) => s.entityId && watched.has(s.entityId));
   if (watchedStatements.length) {
     const s0 = watchedStatements[0];
     const origin = s0.origin === 'own' ? 'eigener, verifizierter Kanal' : s0.viaX ? 'laut Medienbericht über einen X-Post – Original nicht geprüft' : 'laut Medienbericht – Original nicht geprüft';
@@ -95,8 +95,13 @@ export function computeRelevance(cluster: Row, members: Row[], sources: Map<stri
   else if (claim === 'unconfirmed') reasons.push({ factor: 'availability', label: CLAIM_LABELS.unconfirmed, detail: 'Keine offizielle Bestätigung im Datenbestand – nicht automatisch falsch.', effect: 'neutral', weight: 0 });
   else if (claim === 'research' && repoLinks.size) reasons.push({ factor: 'availability', label: 'Code verfügbar', detail: [...repoLinks].slice(0, 2).join(', '), effect: 'up', weight: 0.8 });
 
-  // 5) independent confirmation (copies of press releases do not count)
-  if (ind.independent.length) {
+  // 5) independent confirmation (copies of press releases and reports of the same origin do not count)
+  const ev = j<any>(cluster.evidence, {});
+  if (market.kinds?.length && ev.label) {
+    const n = ev.origins?.length ?? 0;
+    const weight = ev.level === 'filing' || ev.level === 'official' ? 1.5 : ev.speculative ? Math.min(1, n * 0.3) : Math.min(2, n * 0.6);
+    reasons.push({ factor: 'confirmation', label: ev.label, detail: ev.detail || 'Keine weiteren Angaben.', effect: weight > 0.5 ? 'up' : 'neutral', weight });
+  } else if (ind.independent.length) {
     reasons.push({ factor: 'confirmation', label: `${ind.independent.length} unabhängige Quelle${ind.independent.length > 1 ? 'n' : ''}`, detail: ind.independent.map((i) => i.publisher).join(', '), effect: 'up', weight: Math.min(2, ind.independent.length * 0.8) });
   } else {
     reasons.push({ factor: 'confirmation', label: 'Keine unabhängige Bestätigung', detail: 'Nur eine Quelle bzw. ein Herausgeber. Das bedeutet nicht, dass die Meldung falsch ist.', effect: 'neutral', weight: 0 });
@@ -129,4 +134,5 @@ export function rankClusters(db: DB, ids?: Iterable<number>) {
     run(db, 'UPDATE clusters SET relevance=?, score=? WHERE id=?', JSON.stringify(rel), rel.base, id);
   }
 }
+
 

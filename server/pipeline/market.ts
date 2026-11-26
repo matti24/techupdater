@@ -1,6 +1,20 @@
 import type { Row } from '../db.ts';
+import { normalizeDashes } from './text.ts';
 
-export type MarketKind = 'merger' | 'ipo' | 'earnings' | 'guidance' | 'regulation' | 'leadership' | 'funding' | 'stock_move' | 'macro' | 'capital' | 'filing';
+export type MarketKind =
+  | 'merger'
+  | 'ipo'
+  | 'earnings'
+  | 'guidance'
+  | 'regulation'
+  | 'leadership'
+  | 'funding'
+  | 'investment'
+  | 'product'
+  | 'stock_move'
+  | 'macro'
+  | 'capital'
+  | 'filing';
 
 export const MARKET_LABELS: Record<MarketKind, string> = {
   merger: 'Fusion/Übernahme',
@@ -10,6 +24,8 @@ export const MARKET_LABELS: Record<MarketKind, string> = {
   regulation: 'Regulierung/Recht',
   leadership: 'Führungswechsel',
   funding: 'Finanzierung/Bewertung',
+  investment: 'Investition',
+  product: 'Produktentscheidung',
   stock_move: 'Kursbewegung',
   macro: 'Makro/Zinsen',
   capital: 'Rückkauf/Dividende',
@@ -20,36 +36,70 @@ export const MARKET_LABELS: Record<MarketKind, string> = {
 export const MARKET_WEIGHT: Record<MarketKind, number> = {
   merger: 3,
   ipo: 2.5,
-  earnings: 2,
-  guidance: 2,
+  earnings: 2.2,
+  guidance: 2.2,
   regulation: 1.8,
-  filing: 1.5,
-  leadership: 1.5,
-  funding: 1.5,
-  stock_move: 1.5,
+  leadership: 1.6,
+  investment: 1.4,
+  funding: 1.4,
+  stock_move: 1.2,
+  filing: 1.2,
   macro: 1.5,
+  product: 1,
   capital: 1,
 };
 
+/** Shopping/deal content is never a market event (e.g. "Black Friday Green Deals Hub"). */
+const PROMO = /\b(black friday|cyber monday|prime day|gift guide|deals? hub|best deals|green deals|% off|coupons?|promo codes?|on sale|price drops?|bargains?|giveaway|last chance)\b/i;
+const STOCKS = /\b(stocks?|shares?|nasdaq|s&p|dow|wall street|futures|markets?)\b/i;
+/** Corporate context that turns "merge"/"merger" into a company combination. */
+const CORPORATE = /\b(deal|talks|negotiat\w*|shareholders?|board|billion|trillion|all-stock|valuation|regulators?|antitrust|approv\w*|combined company|bid|offer|tie-up|megacorporation|majority control|stake)\b|\$\d/i;
+/** Product consolidation ("merges Chat and Work", "Merger of Chat and Work") is a product decision, not M&A. */
+const PRODUCT_TERM = '(?:[A-Z][\\w-]*|apps?|features?|products?|services?|tools?|tabs?|accounts?|workspaces?|plans?|subscriptions?)';
+const PRODUCT_MERGE = new RegExp(`\\b[Mm]erg(?:es|ed|ing|er of)\\s+(?:its\\s+|the\\s+|two\\s+)?${PRODUCT_TERM}\\s+(?:and|with|into)\\s+${PRODUCT_TERM}\\b`);
+const ACQUIRE = /\b(acquires|acquired by|to acquire|agrees? to (?:buy|acquire)|buys (?:\w+ ){0,3}(?:for|in a) \$|takeover|buyout|tender offer|(?<!data |image |signal |customer |talent |user |land |skill |knowledge )acquisitions? (?:of|for|deal|talks|bid)|übernahme)/i;
+/** "Personalis Acquisition" – a capitalised company name before the noun (case-sensitive on purpose). */
+const NAMED_ACQUISITION = /\b(?!(?:Data|Image|Talent|Customer|User|Signal|Land|Skill|Knowledge|The|A|An|Its|Of|For|Robot)\b)[A-Z][\w-]+ [Aa]cquisition\b/;
+const MERGE = /\b(mergers?|merge[sd]?|merging|fusion|fusionieren)\b/i;
+
 const RULES: [MarketKind, RegExp][] = [
-  ['merger', /\b(mergers?|merge[sd]? (?:with|into|next|in \d|deal|talks)|(?:to|will|could|would|should|may|might|plans? to) merge|merging with|(?<!data |image |signal |customer |talent )acquisitions?|acquires|acquired by|to acquire|buyout|takeover|tender offer|übernahme|fusion|fusionieren)\b/i],
-  ['ipo', /\b(ipo|initial public offering|goes public|go public|direct listing|börsengang|spac)\b/i],
-  ['earnings', /\b(earnings|quarterly results|q[1-4] (?:results|revenue|profit|earnings)|beats? (?:estimates|expectations)|miss(?:es)? (?:estimates|expectations)|quartalszahlen|results of operations)\b/i],
-  ['guidance', /\b(guidance|outlook|forecasts?|prognose)\b/i],
-  ['regulation', /\b(antitrust|ftc|doj|lawsuits?|sues|sued|probe|investigation|fined|subpoena|export (?:controls?|ban|curbs)|regulators?|eu commission|tariffs?|kartell)\b/i],
-  ['leadership', /\b(steps? down|resigns?|resignation|reinstate[sd]?|ousted|appoint(?:s|ed)? .{0,30}(?:ceo|cfo|chair)|names? .{0,30}(?:ceo|cfo|chair)|new ceo|interim ceo|departure of)\b/i],
-  ['funding', /\b(raises? \$|funding round|series [a-f]\b|valued at|valuation of|investment of \$|stake in)\b/i],
-  ['stock_move', /\b(shares?|stocks?) (?:jump|jumps|surge|surges|soar|soars|sink|sinks|slide|slides|fall|falls|drop|drops|plunge|plunges|rally|rallies|tumble|tumbles|slump|slumps|pop|pops|climb|climbs)|sell-?off|all-time high|record high|market (?:cap|value)|aktie (?:steigt|fällt|bricht)\b/i],
+  ['ipo', /\b(ipo|initial public offering|goes public|go public|direct listing|börsengang|spac|ipo price)\b/i],
+  ['earnings', /\b(earnings|quarterly results|q[1-4] (?:results|revenue|profit|earnings|sales)|(?:fiscal|full-year) results|beats? (?:estimates|expectations)|miss(?:es)? (?:estimates|expectations)|quartalszahlen|results of operations|revenue (?:rose|fell|jumps?|grows?|climbs?|up|down)|profit (?:rose|fell|jumps?|up|down))\b/i],
+  ['guidance', /\b(guidance|outlook|forecasts? (?:for|of|cut|raised)|(?:cuts?|raises?|lowers?|lifts?|slashes?|trims?|boosts?) (?:its |full-year |annual |sales |revenue )*(?:forecast|outlook|guidance|target)|prognose)\b/i],
+  ['regulation', /\b(antitrust|ftc|doj|lawsuits?|sues|sued|probe|investigation|fined|fine of|subpoena|export (?:controls?|ban|curbs?|restrictions?)|regulators?|eu commission|tariffs?|kartell|pardon\w*|indict\w*|court rul\w*|ruling)\b/i],
+  ['leadership', /\b(steps? down|resigns?|resignation|reinstate[sd]?|ousted|returns? as (?:ceo|chief)|back as (?:\w+ )?ceo|appoint(?:s|ed)? .{0,30}(?:ceo|cfo|chair)|names? .{0,30}(?:ceo|cfo|chair)|new ceo|interim ceo|departure of|succession)\b/i],
+  ['funding', /\b(raises? \$|funding round|series [a-f]\b|valued at|valuation of|credit facilit\w*|bond (?:sale|offering)|debt (?:offering|raise)|stake in|credit rating|downgrade|rating could be cut)\b/i],
+  ['investment', /\b(invest(?:s|ing|ment)? (?:of )?\$?\d|capex|capital expenditure|(?:to build|builds?) .{0,30}(?:plant|fab|factory|data cent(?:er|re))|data cent(?:er|re)s? (?:deal|investment|project|plan)|\$\d+(?:\.\d+)? ?(?:billion|bn|trillion) (?:investment|plan|deal|commitment)|commits? \$)/i],
+  ['stock_move', /\b(?:shares?|stocks?) (?:jump|jumps|surge|surges|soar|soars|sink|sinks|slide|slides|fall|falls|fell|drop|drops|dropped|plunge|plunges|rally|rallies|tumble|tumbles|slump|slumps|slumped|pop|pops|climb|climbs|rise|rises|rose|sank)\b|\b(?:slides?|falls?|fell|drops?|sinks?|sank|jumps?|surges?|soars?|rises?|rose|gains?|tumbles?|plunges?|climbs?|rall(?:y|ies)|dips?|sheds?|loses?|slumps?)\s+(?:as much as |more than |nearly |about )?\d+(?:\.\d+)?\s?%|sell-?off|all-time high|record high|(?:market (?:cap|value)) (?:of|hits|tops|passes)|after-hours|premarket|aktie (?:steigt|fällt|bricht)/i],
   ['macro', /\b(federal reserve|interest rates?|rate cuts?|rate hikes?|inflation|cpi|jobs report|treasury yields?|recession|leitzins)\b/i],
   ['capital', /\b(buybacks?|share repurchase|dividends?)\b/i],
 ];
 
-export function marketKinds(text: string): MarketKind[] {
+const PRODUCT = /\b(launch(?:es|ed)?|unveil(?:s|ed)?|introduc(?:es|ed)|rolls? out|discontinu\w*|shuts? down|kills? off|raises prices|price (?:hike|increase|cut))\b/i;
+
+/**
+ * Market event kinds from a headline. Only the headline is used: article bodies mention tariffs, deals etc.
+ * in passing and produced false categories (e.g. a Black Friday deals page as "Regulierung").
+ */
+export function marketKinds(title: string, opts: { orgsInTitle?: number } = {}): MarketKind[] {
+  const t = normalizeDashes(title);
+  if (PROMO.test(t)) {
+    if (!STOCKS.test(t)) return [];
+    // e.g. "K-beauty stocks rally ahead of Black Friday" – keep the market movement only.
+    return RULES.filter(([k, re]) => (k === 'stock_move' || k === 'macro') && re.test(t)).map(([k]) => k);
+  }
   const out: MarketKind[] = [];
-  for (const [k, re] of RULES) if (re.test(text)) out.push(k);
-  if (/\bFed\b/.test(text) && !out.includes('macro')) out.push('macro');
-  return out;
+  const productMerge = PRODUCT_MERGE.test(t) && !CORPORATE.test(t) && (opts.orgsInTitle ?? 0) < 2;
+  if (!productMerge && (ACQUIRE.test(t) || NAMED_ACQUISITION.test(t) || (MERGE.test(t) && (CORPORATE.test(t) || (opts.orgsInTitle ?? 0) >= 2)))) out.push('merger');
+  for (const [k, re] of RULES) if (re.test(t)) out.push(k);
+  if (/\bFed\b/.test(t) && !out.includes('macro')) out.push('macro');
+  if (productMerge || (!out.length && (opts.orgsInTitle ?? 0) >= 1 && PRODUCT.test(t))) out.push('product');
+  return [...new Set(out)];
 }
+
+/** Opinion, forecasts and buy/sell advice: useful context, but never an event of its own. */
+const COMMENTARY = /\?\s*$|^(prediction|opinion|analysis|column|commentary|exclusive interview|why|how|what|thinking of|here'?s)\b|\b(should you buy|is it time to buy|(?:buy|sell) (?:this|these|the) stock|stocks? to buy|a (?:smart|great|good) buy|here'?s (?:why|what|how|my)|what investors need to know|could be worth|will be worth|history says|my .{0,20}prediction|i (?:hate|love|bought|sold)|(?:\d+|three|two|five) (?:reasons|stocks|things)|smartest|millionaire|retire|best .{0,20}stocks?|worst .{0,20}stocks?|vs\.? .{0,20}which|investors should|is .{0,30}a buy|buy (?:the )?dip|explained|what (?:it|this) means)\b/i;
+export const isCommentary = (title: string) => COMMENTARY.test(normalizeDashes(title));
 
 export function cashtags(text: string): string[] {
   return [...new Set([...text.matchAll(/\$([A-Z]{1,5})\b/g)].map((m) => m[1]))];
@@ -77,38 +127,239 @@ export const SEC_ITEMS: Record<string, { label: string; kind: MarketKind }> = {
   '9.01': { label: 'Anlagen/Finanzangaben', kind: 'filing' },
 };
 
-const VERBS = 'says?|said|tells?|told|tweets?|tweeted|posts?|posted|writes?|wrote|warns?|warned|confirms?|confirmed|denies|denied|pledges?|pledged|announces?|announced|claims?|claimed|predicts?|predicted|argues?|argued|calls? for|slams?|vows?|reveals?|revealed|sagt|erklärt|kündigt|warnt|bestätigt|dementiert';
-const VIA_X = /\b(on X|in an? (?:X )?post|posted on|tweet(?:ed|s)?|X post|wrote on X|said on X|auf X)\b/i;
-const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// ---------------------------------------------------------------- statements (who said what)
+
+const VERB_LIST =
+  'says|said|tells|told|tweets|tweeted|posts|posted|writes|wrote|warns|warned|confirms|confirmed|denies|denied|pledges|pledge|pledged|announces|announced|claims|claimed|predicts|predicted|argues|argued|calls for|slams|vows|vowed|reveals|revealed|admits|admitted|insists|insisted|apologizes|apologised|apologized|defends|defended|promises|promised|threatens|threatened|criticizes|criticises|praises|praised|sagt|erklärt|warnt|bestätigt|dementiert';
+const VERB_RE = new RegExp(`\\b(${VERB_LIST})\\b`, 'i');
+/** Words that may precede a speaker's name ("Nvidia CEO Jensen Huang", "President Trump"). */
+const ROLE_WORDS = /^(ceo|cfo|cto|chief|executive|founder|co-founder|cofounder|chair|chairman|chairwoman|president|vice|former|billionaire|boss|head|director|secretary|senator|sen\.|rep\.|governor|fed|minister|chancellor|analyst|investor|the|of|and|&|its|his|her|nvidia|tesla|spacex|openai|apple|microsoft|google|alphabet|amazon|meta|amd|intel|us|u\.s\.|white|house)$/i;
+const SKIP_SUBJECT = /^(reportedly|also|now|just|again|publicly|privately|quietly|repeatedly|finally|officially)$/i;
+const INSTITUTIONS = /^(white house|wall street|supreme court|the report|report|reports|analysts?|investors?|sources|officials|lawmakers|senators|democrats|republicans|regulators|critics|experts|study|survey|data|filing|lawsuit|court|judge)$/i;
+const OUTLETS = /\b(reuters|bloomberg|cnbc|wsj|wall street journal|financial times|ft|new york times|nyt|ny post|new york post|the information|axios|semafor|business insider|forbes|the verge|techcrunch|fox news|cnn|associated press|ap)\b/i;
+
+export interface Speaker {
+  entityId: string | null;
+  name: string;
+}
 
 export interface StatementInfo {
-  entityIds: string[];
+  speakers: Speaker[];
+  about: string[];
   viaX: boolean;
   verb: string;
 }
 
-/**
- * Detects that a (third-party) post reports a statement of a known person, e.g. "Musk says …" or "…, said Jensen Huang".
- * Name and verb must be adjacent, so "Analyst says Musk's Tesla …" is not attributed to Musk.
- * This is a *reported* statement – the original is not verified unless fetched from the person's own channel.
- */
-export function reportedStatement(title: string, lead: string, persons: Row[]): StatementInfo | null {
-  const text = `${title}. ${lead.slice(0, 600)}`;
-  const ids: string[] = [];
-  let verb = '';
+function esc(s: string) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchPerson(chunk: string, persons: Row[]): Row | undefined {
+  const c = chunk.trim().replace(/['’]s$/, '');
   for (const p of persons) {
     const aliases: string[] = Array.isArray(p.aliases) ? p.aliases : JSON.parse(p.aliases || '[]');
     const last = String(p.name).split(' ').slice(-1)[0];
-    const names = [p.name, ...aliases, ...(last.length >= 4 ? [last] : [])].map(esc).join('|');
-    const after = new RegExp(`\\b(?:${names})\\b,?\\s+(?:[\\w-]+\\s+){0,2}?(${VERBS})\\b`, 'i');
-    const before = new RegExp(`\\b(said|says|according to|wrote|posted)\\s+(?:[\\w-]+\\s+){0,2}?(?:${names})\\b(?!'s|’s)`, 'i');
-    const m = text.match(after) ?? text.match(before);
-    if (m) {
-      ids.push(p.id);
-      verb ||= m[1];
+    const names = [p.name, ...aliases, ...(last.length >= 4 ? [last] : [])];
+    if (names.some((n) => new RegExp(`(?:^|\\s)${esc(n)}$`, 'i').test(c))) return p;
+  }
+  return undefined;
+}
+
+function speakersFromSubject(subject: string, persons: Row[], orgs: Row[]): Speaker[] {
+  const out: Speaker[] = [];
+  for (const raw of subject.split(/\s*(?:,|\band\b|&)\s*/i)) {
+    const chunk = raw.trim();
+    if (!chunk) continue;
+    const words = chunk.split(/\s+/);
+    // The subject must be a name phrase: only capitalised words or role words – no clause ("I hate that …").
+    if (words.some((w) => !/^[A-Z0-9“"‘'(]/.test(w) && !ROLE_WORDS.test(w))) return [];
+    const person = matchPerson(chunk, persons);
+    if (person) {
+      out.push({ entityId: person.id, name: person.name });
+      continue;
+    }
+    if (orgs.some((o) => new RegExp(`(?:^|\\s)${esc(o.name)}$`, 'i').test(chunk))) continue;
+    const nameWords = words.filter((w) => /^[A-Z][\w.'’-]+$/.test(w) && !ROLE_WORDS.test(w));
+    const name = nameWords.slice(-3).join(' ');
+    if (nameWords.length >= 2 && !INSTITUTIONS.test(name) && !OUTLETS.test(name)) out.push({ entityId: null, name });
+  }
+  return out;
+}
+
+/**
+ * Who actually said something. The speaker is the grammatical subject before the verb ("Trump says … Huang" → Trump)
+ * or the name after an attribution ("…, said Jensen Huang"). People who are only talked about end up in `about`.
+ * The result describes a *reported* statement unless the post comes from the person's own verified channel.
+ */
+export function reportedStatement(title: string, lead: string, persons: Row[], orgs: Row[] = []): StatementInfo | null {
+  for (const text of [normalizeDashes(title), normalizeDashes(lead.split(/(?<=[.!?])\s/)[0] ?? '')]) {
+    if (!text) continue;
+    let speakers: Speaker[] = [];
+    let verb = '';
+    // Inverted attribution: "…, said Nvidia CEO Jensen Huang"
+    const inv = text.match(/[,"”’:]\s*(?:said|says|according to)\s+((?:[A-Z][\w.'’-]+\s+){0,4}[A-Z][\w.'’-]+)/);
+    if (inv) {
+      const p = matchPerson(inv[1], persons) ?? persons.find((x) => inv[1].includes(x.name));
+      if (p) speakers = [{ entityId: p.id, name: p.name }];
+      verb = 'said';
+    }
+    if (!speakers.length) {
+      const m = text.match(VERB_RE);
+      if (m && m.index !== undefined) {
+        // Subject = text before the verb, after an optional "Report:" prefix or a preceding sentence ("…? Gary Black says").
+        const before = text
+          .slice(0, m.index)
+          .replace(/^.*[:?!.—–|]\s+/, '')
+          .trim();
+        const words = before.split(/\s+/).filter((w) => !SKIP_SUBJECT.test(w));
+        if (words.length && words.length <= 7) speakers = speakersFromSubject(words.join(' '), persons, orgs);
+        verb = m[1];
+      }
+    }
+    if (speakers.length) {
+      const speakerIds = new Set(speakers.map((s) => s.entityId));
+      const about = persons.filter((p) => !speakerIds.has(p.id) && new RegExp(`\\b(?:${esc(p.name)}|${esc(String(p.name).split(' ').slice(-1)[0])})\\b(?!\\s+Accounts?\\b)`).test(title)).map((p) => p.id);
+      return { speakers, about, viaX: /\b(on X|in an? (?:X )?post|posted on|tweet(?:ed|s)?|X post|wrote on X|said on X|auf X)\b/i.test(`${title} ${lead.slice(0, 400)}`), verb };
     }
   }
-  return ids.length ? { entityIds: ids, viaX: VIA_X.test(text), verb } : null;
+  return null;
 }
+
+// ---------------------------------------------------------------- origins of media reports
+
+const ORIGIN_NAMES: [RegExp, string][] = [
+  [/\b(?:the )?financial times\b|\bFT\b/, 'Financial Times'],
+  [/\bbloomberg\b/i, 'Bloomberg'],
+  [/\breuters\b/i, 'Reuters'],
+  [/\b(?:the )?wall street journal\b|\bWSJ\b/, 'Wall Street Journal'],
+  [/\b(?:ny|new york) post\b/i, 'New York Post'],
+  [/\bthe information\b/i, 'The Information'],
+  [/\bcnbc\b/i, 'CNBC'],
+  [/\b(?:the )?new york times\b|\bNYT\b/, 'New York Times'],
+  [/\baxios\b/i, 'Axios'],
+  [/\bsemafor\b/i, 'Semafor'],
+];
+
+/**
+ * The original source a report relies on ("according to the Financial Times", "…: NY Post", "reportedly").
+ * Returns null if the article presents its own reporting.
+ */
+export function reportOrigin(title: string, body: string): string | null {
+  const text = `${title}\n${body.slice(0, 1500)}`;
+  const cue = text.match(/according to (?:a (?:report|story) (?:by|from|in) )?(?:the )?([A-Z][\w&.'’ -]{1,40})|([A-Z][\w&.'’ ]{1,30}) (?:first )?report(?:ed|s)\b|:\s*([A-Z][\w&. ]{1,20})$/m);
+  const named = cue ? (cue[1] ?? cue[2] ?? cue[3] ?? '') : '';
+  for (const [re, name] of ORIGIN_NAMES) if (named && re.test(named)) return name;
+  if (/\breportedly\b|\b(?:report|reports):|:\s*reports?\s*$|\bsources (?:say|said|familiar)|\bpeople familiar\b|\baccording to (?:a )?reports?\b/i.test(text)) return 'unbenannter Ursprungsbericht';
+  return null;
+}
+
+const SPECULATIVE = /\b(talks?|negotiat\w*|reportedly|could|may|might|considering|consider|plans? to|weighs?|exploring|explores|nears?|race to|potential|possible|rumou?r\w*|in discussions|eyes|mulls?)\b/i;
+export const isSpeculative = (title: string) => SPECULATIVE.test(title);
+
+export interface EvidenceSummary {
+  level: 'filing' | 'official' | 'original_statement' | 'research' | 'multi_media' | 'single_media' | 'reported_statement' | 'community' | 'none';
+  label: string;
+  detail: string;
+  speculative: boolean;
+  origins: string[];
+  articles: number;
+  outlets: number;
+  commentary: number;
+  primary: { postId: number; label: string; url: string }[];
+}
+
+interface EvidenceInput {
+  id: number;
+  title: string;
+  url: string;
+  kind: string;
+  role: string;
+  publisher: string;
+  origin: string | null;
+  commentary: boolean;
+  copy: boolean;
+  filing: boolean;
+  ownStatement: boolean;
+  reportedStatement: boolean;
+}
+
+/** Evidence wording that names the backed fact, e.g. "Mehrere Medien berichten über Gespräche" instead of "bestätigt". */
+export function summarizeEvidence(items: EvidenceInput[], topicHint: { kinds: string[] }): EvidenceSummary {
+  const filings = items.filter((i) => i.filing);
+  const official = items.filter((i) => !i.filing && (i.role === 'primary' || (i.ownStatement && i.role !== 'media')));
+  const research = items.filter((i) => i.role === 'research');
+  const reports = items.filter((i) => !i.filing && !i.commentary && !i.copy && (i.role === 'media' || i.role === 'analysis' || i.role === 'person') && !official.includes(i));
+  const commentary = items.filter((i) => i.commentary).length;
+  const community = items.filter((i) => i.role === 'community');
+  const origins = new Map<string, Set<string>>();
+  for (const r of reports) {
+    const o = r.origin ?? r.publisher;
+    if (!origins.has(o)) origins.set(o, new Set());
+    origins.get(o)!.add(r.publisher);
+  }
+  const outlets = new Set(items.filter((i) => !i.filing && i.role !== 'community').map((i) => i.publisher)).size;
+  const speculative = reports.length > 0 && reports.filter((r) => SPECULATIVE.test(r.title)).length >= Math.ceil(reports.length / 2);
+  const about = topicHint.kinds.includes('merger') || topicHint.kinds.includes('ipo') ? 'Gespräche/Pläne' : 'Pläne bzw. Möglichkeiten';
+  const originList = [...origins.keys()];
+  const primary = [
+    ...filings.map((f) => ({ postId: f.id, label: 'SEC-Einreichung', url: f.url })),
+    ...official.map((o) => ({ postId: o.id, label: o.ownStatement ? `Originalaussage (${o.publisher})` : `Offizielle Mitteilung (${o.publisher})`, url: o.url })),
+    ...research.map((r) => ({ postId: r.id, label: 'Preprint', url: r.url })),
+  ].slice(0, 6);
+  const mediaDetail = reports.length
+    ? `${items.filter((i) => !i.filing && i.role !== 'community').length} Artikel von ${outlets} Medien; unabhängige Ursprünge: ${originList.length} (${originList.slice(0, 4).join(', ')}${originList.length > 4 ? ' …' : ''})${commentary ? ` · ${commentary} Kommentar/Einordnung` : ''}`
+    : '';
+  const base = { speculative, origins: originList, articles: items.length, outlets, commentary, primary };
+  if (filings.length)
+    return { ...base, level: 'filing', label: 'Durch SEC-Pflichtmitteilung belegt', detail: `Einreichung bei der SEC liegt vor.${mediaDetail ? ` Dazu: ${mediaDetail}.` : ''}` };
+  if (official.length && official.every((o) => o.ownStatement))
+    return { ...base, level: 'original_statement', label: 'Aussage im Original belegt', detail: `Aus dem eigenen Kanal abgerufen.${mediaDetail ? ` Dazu: ${mediaDetail}.` : ''}` };
+  if (official.length)
+    return { ...base, level: 'official', label: 'Offizielle Mitteilung', detail: `Quelle: ${[...new Set(official.map((o) => o.publisher))].join(', ')}.${mediaDetail ? ` Dazu: ${mediaDetail}.` : ''}` };
+  if (research.length) return { ...base, level: 'research', label: 'Preprint (nicht begutachtet)', detail: mediaDetail || 'Forschungsarbeit auf arXiv.' };
+  const onlyReportedStatement = reports.length > 0 && reports.every((r) => r.reportedStatement);
+  if (onlyReportedStatement)
+    return { ...base, level: 'reported_statement', label: 'Aussage laut Medienbericht · Original nicht geprüft', detail: mediaDetail };
+  if (originList.length >= 2)
+    return speculative
+      ? { ...base, level: 'multi_media', label: `Mehrere Medien berichten über ${about} – keine offizielle Bestätigung`, detail: mediaDetail }
+      : { ...base, level: 'multi_media', label: `Von ${originList.length} unabhängigen Medien berichtet`, detail: mediaDetail };
+  if (originList.length === 1)
+    return speculative
+      ? { ...base, level: 'single_media', label: `Ein Medienbericht über ${about} – unbestätigt`, detail: mediaDetail }
+      : { ...base, level: 'single_media', label: reports.length > 1 ? `${reports.length} Medien, ein gemeinsamer Ursprung (${originList[0]})` : 'Einzelner Medienbericht', detail: mediaDetail };
+  if (community.length) return { ...base, level: 'community', label: 'Nur Community-Hinweis', detail: 'Originalquelle prüfen.' };
+  if (commentary) return { ...base, level: 'none', label: 'Nur Kommentare/Einschätzungen', detail: `${commentary} Kommentar/Einordnung, kein Sachbericht.` };
+  return { ...base, level: 'none', label: 'Keine Belege im Datenbestand', detail: '' };
+}
+
+// ---------------------------------------------------------------- why it matters (rule-based)
+
+const WHY: Partial<Record<MarketKind, (who: string) => string>> = {
+  merger: (w) => `Fusion/Übernahme kann Bewertung, Aktionärsstruktur und Kontrolle${w ? ` bei ${w}` : ''} verändern.`,
+  ipo: (w) => `Börsengang/Notierung: neue handelbare Aktie bzw. Kursreferenz${w ? ` (${w})` : ''}.`,
+  earnings: (w) => `Quartalszahlen sind Grundlage für Kursreaktion und Analystenschätzungen${w ? ` zu ${w}` : ''}.`,
+  guidance: (w) => `Geänderte Prognose verschiebt Erwartungen an Umsatz/Gewinn${w ? ` von ${w}` : ''}.`,
+  regulation: (w) => `Regulierung/Recht: mögliches Risiko oder Auflage${w ? ` für ${w}` : ''}.`,
+  leadership: (w) => `Führungswechsel kann Strategie und Governance${w ? ` bei ${w}` : ''} betreffen.`,
+  funding: (w) => `Finanzierung, Bewertung oder Kreditwürdigkeit${w ? ` von ${w}` : ''} betroffen.`,
+  investment: (w) => `Große Investitionsentscheidung${w ? ` von ${w}` : ''} – wirkt auf Kosten und Wachstumserwartung.`,
+  product: (w) => `Produktentscheidung${w ? ` von ${w}` : ''} – relevant für Kunden und Wettbewerb, Börsenbezug indirekt.`,
+  stock_move: (w) => `Berichtete Kursbewegung${w ? ` bei ${w}` : ''}.`,
+  macro: () => 'Makroökonomischer Faktor – wirkt auf den Gesamtmarkt inkl. Tech-Werte.',
+  capital: (w) => `Kapitalrückfluss an Aktionäre${w ? ` von ${w}` : ''}.`,
+  filing: (w) => `Pflichtmitteilung bei der SEC${w ? ` von ${w}` : ''}.`,
+};
+
+export function whyRelevant(kinds: string[], companies: { name: string; ticker: string | null; watched?: boolean }[]): string {
+  const k = (kinds.find((x) => x !== 'filing' && x !== 'stock_move') ?? kinds[0]) as MarketKind | undefined;
+  if (!k) return '';
+  const listed = companies.filter((c) => c.ticker);
+  const who = (listed.length ? listed : companies).slice(0, 3).map((c) => (c.ticker ? `${c.name} (${c.ticker})` : c.name)).join(', ');
+  const watched = companies.filter((c) => c.watched).map((c) => c.name);
+  return `${WHY[k]?.(who) ?? ''}${watched.length ? ` Beobachtet: ${watched.slice(0, 3).join(', ')}.` : ''}`.trim();
+}
+
+
 
 

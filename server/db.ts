@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { titleKey } from './pipeline/text.ts';
 
 export type DB = DatabaseSync;
 
@@ -247,7 +248,21 @@ function migrate(db: DB) {
   const ent = cols('entities');
   if (!ent.has('ticker')) db.exec('ALTER TABLE entities ADD COLUMN ticker TEXT');
   if (!ent.has('cik')) db.exec('ALTER TABLE entities ADD COLUMN cik TEXT');
-  if (!cols('clusters').has('market')) db.exec(`ALTER TABLE clusters ADD COLUMN market TEXT NOT NULL DEFAULT '{}'`);
+  if (!ent.has('orgs')) db.exec(`ALTER TABLE entities ADD COLUMN orgs TEXT NOT NULL DEFAULT '[]'`);
+  const cl = cols('clusters');
+  if (!cl.has('market')) db.exec(`ALTER TABLE clusters ADD COLUMN market TEXT NOT NULL DEFAULT '{}'`);
+  if (!cl.has('evidence')) db.exec(`ALTER TABLE clusters ADD COLUMN evidence TEXT NOT NULL DEFAULT '{}'`);
+  if (!cols('posts').has('title_key')) {
+    db.exec('ALTER TABLE posts ADD COLUMN title_key TEXT');
+    const upd = db.prepare('UPDATE posts SET title_key=? WHERE id=?');
+    for (const r of db.prepare('SELECT id, title FROM posts').all() as { id: number; title: string }[]) upd.run(titleKey(r.title), r.id);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS posts_title_key ON posts(title_key);
+    CREATE TABLE IF NOT EXISTS cluster_aliases (old_id INTEGER PRIMARY KEY, new_id INTEGER NOT NULL, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS quotes (
+      ticker TEXT PRIMARY KEY, price REAL, change REAL, change_pct REAL, prev_close REAL,
+      as_of TEXT, fetched_at TEXT NOT NULL, provider TEXT NOT NULL, delay_note TEXT NOT NULL DEFAULT '', error TEXT
+    );`);
 }
 
 export const nowIso = () => new Date().toISOString();

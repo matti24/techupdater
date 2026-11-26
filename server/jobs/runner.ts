@@ -7,6 +7,7 @@ import { processPending } from '../pipeline/cluster.ts';
 import { rankClusters } from '../pipeline/rank.ts';
 import { fetchDiscussions } from '../pipeline/discussions.ts';
 import { analyzeClusters, detectPositionChanges } from '../pipeline/analyze.ts';
+import { refreshQuotes } from '../connectors/quotes.ts';
 
 export interface JobState {
   running: boolean;
@@ -62,6 +63,8 @@ export function createJobRunner(db: DB, cfg: AppConfig, fetch: SafeFetch) {
         result.analysis = await analyzeClusters(db, cfg);
         result.positionChanges = await detectPositionChanges(db, cfg);
       }
+      state.phase = 'Kursdaten';
+      result.quotes = await refreshQuotes(db, cfg, fetch).catch((e) => ({ error: (e as Error).message }));
       state.phase = 'Priorisieren';
       rankClusters(db);
       result.touchedClusters = touched.size;

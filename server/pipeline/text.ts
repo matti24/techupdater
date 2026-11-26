@@ -143,8 +143,74 @@ export function idConflict(a: string[], b: Set<string> | string[]): boolean {
   return false;
 }
 
+const UNIT: Record<string, string> = { million: 'm', mio: 'm', mn: 'm', m: 'm', billion: 'b', bn: 'b', b: 'b', trillion: 't', tn: 't', t: 't', k: 'k', thousand: 'k', percent: '%', '%': '%', x: 'x', ms: 'ms', gb: 'gb', tb: 'tb', tokens: 'tokens', token: 'tokens', usd: '$' };
+
+/**
+ * Numbers with their unit, normalised so that "$500 Million", "$500M" and "$500 million" are the same fact.
+ * Bare small numbers and years are ignored – they are rarely news on their own.
+ */
 export function numbersIn(text: string): string[] {
-  return [...new Set((text.match(/\$?\d+(?:[.,]\d+)?\s?(?:%|x|ms|gb|tb|tokens?|b\b|m\b|k\b|usd|\$)?/gi) ?? []).map((s) => s.trim().toLowerCase()))].filter((s) => /\d/.test(s) && !/^\d{1,2}$/.test(s));
+  const out = new Set<string>();
+  const re = /([$€£])?\s?(\d+(?:[.,]\d+)?)\s?(%|percent|million|mio|mn|billion|bn|trillion|tn|thousand|tokens?|usd|gb|tb|ms|x\b|m\b|b\b|t\b|k\b)?/gi;
+  for (const m of normalizeDashes(text).matchAll(re)) {
+    const cur = m[1] ?? '';
+    const num = m[2].replace(',', '.');
+    const unit = m[3] ? (UNIT[m[3].toLowerCase()] ?? m[3].toLowerCase()) : '';
+    if (!cur && !unit) {
+      if (/^(19|20)\d\d$/.test(num) || Number(num) < 100) continue;
+    }
+    out.add(`${cur}${num}${unit === '$' ? '' : unit}`);
+  }
+  return [...out];
+}
+
+/** Short source phrase around a token, e.g. „$500 Million Five-Year Credit Facilities“ – used for readable change notes. */
+export function phraseAround(text: string, token: string, before = 3, after = 4): string | null {
+  const src = normalizeDashes(text).replace(/\s+/g, ' ');
+  const m = token.match(/^([$€£]?)(\d+(?:\.\d+)?)([a-z%]*)$/i);
+  let re: RegExp;
+  if (m) {
+    const unitAlt: Record<string, string> = { m: '(?:m|mn|mio|million)', b: '(?:b|bn|billion)', t: '(?:t|tn|trillion)', k: '(?:k|thousand)', '%': '(?:%|percent)' };
+    const unit = m[3] ? (unitAlt[m[3].toLowerCase()] ?? m[3]) : '';
+    re = new RegExp(`${m[1] ? `\\${m[1]}\\s?` : ''}${m[2].replace('.', '[.,]')}${unit ? `\\s?${unit}\\b` : '(?![\\d])'}`, 'i');
+  } else {
+    re = new RegExp(token.split('-').map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[- ]?'), 'i');
+  }
+  const hit = src.match(re);
+  if (!hit || hit.index === undefined) return null;
+  const left = src.slice(0, hit.index).split(' ').filter(Boolean).slice(-before).join(' ');
+  const right = src.slice(hit.index + hit[0].length).split(' ').filter(Boolean).slice(0, after).join(' ');
+  return `${left} ${hit[0]} ${right}`.replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}$€£]+|[,;:–-]+$/gu, '').trim();
+}
+
+/** Normalised headline used to detect the same article fetched through different feeds. */
+export function titleKey(title: string): string {
+  return normalizeDashes(title)
+    .toLowerCase()
+    .replace(/[‘’“”"'`´]/g, '')
+    .replace(/\s+[-|–]\s+[^-|–]{2,40}$/, '')
+    .replace(/[^\p{L}\p{N}$%]+/gu, ' ')
+    .trim();
+}
+
+/** True if an excerpt only repeats the headline (no extra information worth showing). */
+export function isTitleEcho(text: string, title: string): boolean {
+  const a = titleKey(text);
+  const b = titleKey(title);
+  if (!a) return true;
+  if (a === b || b.startsWith(a) || (a.startsWith(b) && a.length - b.length < 25)) return true;
+  const ta = new Set(a.split(' '));
+  const tb = new Set(b.split(' '));
+  let inter = 0;
+  for (const t of ta) if (tb.has(t)) inter++;
+  return ta.size <= tb.size + 4 && inter / Math.max(1, ta.size) > 0.85;
+}
+
+/** Decodes and strips HTML, also when it arrives double-encoded (e.g. "&amp;lt;b&amp;gt;" in SEC feeds). */
+export function cleanText(raw: string): string {
+  let s = String(raw ?? '');
+  for (let i = 0; i < 3 && /<[a-z/!]|&(?:lt|gt|amp|#\d+);/i.test(s); i++) s = htmlToText(s);
+  return s.replace(/\s+/g, ' ').trim();
 }
 
 export function sentences(text: string): string[] {

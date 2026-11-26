@@ -119,7 +119,8 @@ export function extractiveSummary(cluster: Row, members: Row[], sources: Map<str
   const releases = main.filter((m) => m.kind === 'release');
   const isStream = releases.length > 1 && releases.length === main.length;
   const repo = j<any>(primary.meta, {}).repo as string | undefined;
-  const title = isStream && repo ? `${repo}: ${releases.length} Releases, zuletzt ${j<any>(primary.meta, {}).tag}` : primary.title;
+  // The cluster title is chosen in recomputeClusters (factual headline for market events) and kept here.
+  const title = isStream && repo ? `${repo}: ${releases.length} Releases, zuletzt ${j<any>(primary.meta, {}).tag}` : cluster.title;
   const primarySents = sentences(String(primary.content_text ?? '')).filter((s) => !/^(•\s*)?(full changelog|what's changed|new contributors)/i.test(s));
   // Some official feeds only carry a title; then quote the most informative other (non-copy) source and name it.
   const informative = (m: Row) => String(m.content_text ?? '').replace(m.title, '').trim().length > 80;
