@@ -11,6 +11,7 @@ import { WatchlistView } from './views/Watchlist';
 import { SourcesView } from './views/Sources';
 import { SettingsView } from './views/Settings';
 import { MarketsView } from './views/Markets';
+import { EntityView } from './views/Entity';
 
 interface ListNav {
   ids: number[];
@@ -197,6 +198,9 @@ export function App() {
       break;
     case 'markets':
       main = <MarketsView />;
+      break;
+    case 'entity':
+      main = <EntityView key={route.id} id={route.id ? decodeURIComponent(route.id) : undefined} />;
       break;
     case 'timeline':
       main = <TimelineView />;

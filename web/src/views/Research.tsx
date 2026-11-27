@@ -16,7 +16,8 @@ const EXAMPLES = [
 
 export function ResearchView() {
   const route = useRoute();
-  const { openCluster } = useApp();
+  const { openCluster, overview } = useApp();
+  const llm = overview?.llm.enabled;
   const clusterId = route.params.get('cluster') ? Number(route.params.get('cluster')) : undefined;
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState<Answer | null>(null);
@@ -82,6 +83,18 @@ export function ResearchView() {
           <button className="btn primary" type="submit" disabled={busy}>
             {busy ? 'Suche …' : 'Fragen'}
           </button>
+        </div>
+        <div className={`ask-cap ${llm ? '' : 'ask-cap-off'}`} role="note">
+          {llm ? (
+            <>
+              <strong>Mit KI ({overview?.llm.model}):</strong> zusammenhängende Antwort aus den gespeicherten Quellen. Jede Aussage trägt Belegnummern; Belege, die nicht zur Frage gehören, werden verworfen. Schlussfolgerungen sind getrennt gekennzeichnet.
+            </>
+          ) : (
+            <>
+              <strong>Ohne KI möglich:</strong> Antworten aus wörtlichen Auszügen der passendsten gespeicherten Quellen, nach Zeitraum, Thema und Person gefiltert, mit Belegen. Nicht möglich: freie Zusammenfassung, Positionsvergleich, Bewertung von Widersprüchen.{' '}
+              <a href={`#/feed?all=1${question.trim() ? `&q=${encodeURIComponent(question.trim())}` : ''}`}>Direkt in den gespeicherten Quellen suchen →</a>
+            </>
+          )}
         </div>
         <div className="examples">
           {EXAMPLES.map((x) => (

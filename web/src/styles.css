@@ -2495,3 +2495,337 @@ nav.mk-tabs {
   gap: 6px;
 }
 
+
+/* ------------------------------------------------------------ v4: briefing, cards, entity view */
+.ecard {
+  cursor: pointer;
+}
+.ecard-main {
+  cursor: default;
+}
+.ecard-open,
+.row-open {
+  all: unset;
+  cursor: pointer;
+  display: inline;
+  color: inherit;
+}
+.ecard-open:hover,
+.row-open:hover {
+  color: var(--accent-ink);
+}
+.ecard-open:focus-visible,
+.row-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.ecard-open .dot,
+.row-open .dot {
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.row {
+  cursor: pointer;
+}
+.row-main {
+  cursor: default;
+}
+.ecard-facts dd {
+  display: block;
+}
+.ecard-facts dd.who-list {
+  display: flex;
+}
+a.who {
+  color: var(--ink-2);
+  border-bottom: 1px dotted #b9b7b0;
+}
+a.who:hover {
+  color: var(--accent-ink);
+  text-decoration: none;
+  border-bottom-color: var(--accent);
+}
+a.who.watched {
+  color: var(--ink);
+}
+a.who .ticker,
+a.ticker {
+  margin-left: 4px;
+}
+a.ticker:hover {
+  text-decoration: none;
+  background: var(--accent-weak);
+}
+.ecard-stmt .stmt-claim {
+  color: var(--ink);
+}
+.best-ev {
+  font-weight: 550;
+}
+.sec-h-note {
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+}
+a.entity-chip {
+  display: inline-block;
+  text-decoration: none;
+}
+a.entity-chip:hover {
+  border-color: var(--accent);
+}
+
+/* briefing */
+.brief-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.brief-jumps,
+.mk-jumps {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.brief-jumps a,
+.mk-jumps button {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 14px;
+  padding: 2px 11px;
+  font-size: 12.5px;
+  line-height: 22px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.brief-jumps a:hover,
+.mk-jumps button:hover {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  text-decoration: none;
+}
+.mk-jumps .count {
+  color: var(--faint);
+  font-size: 11px;
+  margin-left: 2px;
+}
+.mk-head {
+  flex-wrap: wrap;
+}
+.brief-essentials {
+  margin-top: 6px;
+}
+.essentials {
+  display: grid;
+  gap: 8px;
+}
+.essential {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+}
+.essential-n {
+  font-size: 12px;
+  color: var(--faint);
+  text-align: right;
+  padding-top: 12px;
+}
+.brief-overview {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.brief-overview .health {
+  margin-top: 10px;
+}
+
+/* statements: content first */
+.st-claim {
+  font-size: 13.5px;
+  color: var(--ink);
+  line-height: 1.45;
+}
+.st-claim-kind {
+  font-size: 11.5px;
+  color: var(--warn);
+  margin-right: 2px;
+}
+.st-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  align-items: baseline;
+}
+.statements li.is-commentary {
+  opacity: 0.85;
+}
+a.st-name {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* entity view */
+.ent-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.ent-ticker {
+  font-size: 13px;
+  margin-left: 10px;
+  vertical-align: middle;
+}
+.ent-aff {
+  margin-top: 4px;
+}
+.ent-side {
+  display: grid;
+  gap: 6px;
+  justify-items: end;
+}
+.ent-links select {
+  font-size: 12px;
+}
+.ent-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.has-detail .ent-grid {
+  grid-template-columns: 1fr;
+}
+.ent-aside {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+.ent-official {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.ent-mentions {
+  margin-top: 12px;
+}
+
+/* timeline, watchlist, feed, research, settings */
+.tl-ents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 12px;
+  padding: 0 0 4px 10px;
+}
+.wl-last {
+  max-width: 260px;
+  font-size: 12.5px;
+}
+.wl-last .link-btn {
+  text-align: left;
+  line-height: 1.35;
+}
+.info-box {
+  border: 1px solid #c4cff3;
+  background: var(--accent-weak);
+  color: var(--ink-2);
+  border-radius: var(--radius);
+  padding: 9px 12px;
+  font-size: 13px;
+  margin: 0 0 12px;
+}
+.objections {
+  list-style: none;
+  margin: -2px 0 8px;
+  padding: 6px 12px 8px 28px;
+  border-bottom: 1px solid var(--line-2);
+  background: #fcfbf8;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+.obj-kind {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--warn);
+  margin-right: 4px;
+}
+.ask-cap {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  margin: 8px 0 4px;
+}
+.ask-cap-off strong {
+  color: var(--warn);
+}
+.stat-caption {
+  margin: 0 0 4px;
+}
+.topic-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+.topic-preview {
+  margin-top: 8px;
+  border-top: 1px dashed var(--line);
+  padding-top: 6px;
+}
+.topic-preview ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  font-size: 12.5px;
+  display: grid;
+  gap: 3px;
+}
+.topic-preview .link-btn {
+  text-align: left;
+}
+
+@media (max-width: 860px) {
+  .ent-grid {
+    grid-template-columns: 1fr;
+  }
+  .ent-side {
+    justify-items: start;
+  }
+  .essential {
+    grid-template-columns: 1fr;
+  }
+  .essential-n {
+    display: none;
+  }
+  .brief-head h1 {
+    font-size: 19px;
+  }
+  .wl-last {
+    max-width: none;
+  }
+  .mk-jumps {
+    width: 100%;
+  }
+}
+
+nav.brief-jumps,
+nav.mk-jumps {
+  flex-direction: row;
+}
+.ecard-open .dot,
+.row-open .dot {
+  display: inline-block;
+}
+.st-ev-reported {
+  color: var(--warn);
+}
+.ent-side {
+  justify-items: start;
+}

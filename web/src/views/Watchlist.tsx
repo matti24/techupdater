@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { api } from '../api';
 import { useApp } from '../App';
-import { useData, navigate, relTime } from '../util';
+import { useData, relTime } from '../util';
 import { ExternalLink } from '../components/bits';
+import { entityHref } from '../components/EventCard';
 
 interface Entity {
   id: string;
@@ -21,6 +22,9 @@ interface Entity {
   lastMention: string | null;
   authoredPosts: number;
   channels: { id: string; name: string; connection: string; enabled: number }[];
+  ticker: string | null;
+  lastEvent: { clusterId: number; title: string; at: string; labels: string[] } | null;
+  lastStatement: { clusterId: number; claim: string; origin: 'own' | 'reported'; at: string | null; publisher: string; url?: string } | null;
 }
 
 interface Suggestions {
@@ -37,7 +41,7 @@ const X_STATUS: Record<string, string> = {
 };
 
 export function WatchlistView() {
-  const { overview } = useApp();
+  const { overview, openCluster } = useApp();
   const ents = useData<Entity[]>('/api/entities');
   const sugg = useData<Suggestions>('/api/suggestions');
   const [form, setForm] = useState({ type: 'person', name: '', role: '', aliases: '', homepage: '', x_handle: '', topics: [] as string[] });
@@ -94,9 +98,10 @@ export function WatchlistView() {
           <tr>
             <th>Name</th>
             <th>Rolle &amp; Themen</th>
+            <th>Letztes wichtiges Ereignis</th>
+            <th>Letzte belegte Aussage</th>
             <th>Belegte Kanäle</th>
             <th className="num">Erwähnt</th>
-            <th className="num">Eigene Beiträge</th>
             <th />
           </tr>
         </thead>
@@ -104,14 +109,55 @@ export function WatchlistView() {
           {watched.map((e) => (
             <tr key={e.id}>
               <td>
-                <button type="button" className="link-btn strong" onClick={() => navigate('feed', { entity: e.id, all: '1' })}>
+                <a className="strong" href={entityHref(e.id)} title={e.type === 'person' ? 'Personenansicht' : 'Unternehmensansicht'}>
                   {e.name}
-                </button>
+                </a>
+                {e.ticker && (
+                  <a className="ticker mono" href={entityHref(e.ticker)}>
+                    {e.ticker}
+                  </a>
+                )}
                 <div className="fine">{e.type === 'person' ? 'Person' : e.type === 'org' ? 'Unternehmen' : 'Projekt'}</div>
               </td>
               <td>
                 {e.role}
                 <div className="fine">{e.topics.map(topicName).join(', ')}</div>
+              </td>
+              <td className="wl-last">
+                {e.lastEvent ? (
+                  <>
+                    <button type="button" className="link-btn" onClick={() => openCluster(e.lastEvent!.clusterId)}>
+                      {e.lastEvent.title}
+                    </button>
+                    <div className="fine">
+                      {e.lastEvent.labels.slice(0, 1).join('')}
+                      {e.lastEvent.labels.length ? ' · ' : ''}
+                      {relTime(e.lastEvent.at)}
+                    </div>
+                  </>
+                ) : (
+                  <span className="fine">– in 60 Tagen keins</span>
+                )}
+              </td>
+              <td className="wl-last">
+                {e.lastStatement ? (
+                  <>
+                    <button type="button" className="link-btn" onClick={() => openCluster(e.lastStatement!.clusterId)}>
+                      {e.lastStatement.origin === 'own' ? `„${e.lastStatement.claim}“` : e.lastStatement.claim}
+                    </button>
+                    <div className="fine">
+                      {e.lastStatement.origin === 'own' ? 'Original' : `laut ${e.lastStatement.publisher} · Original nicht geprüft`} · {relTime(e.lastStatement.at)}
+                      {e.lastStatement.url && (
+                        <>
+                          {' · '}
+                          <ExternalLink href={e.lastStatement.url}>Beleg ↗</ExternalLink>
+                        </>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <span className="fine">{e.type === 'person' ? '– keine im Datenbestand' : '–'}</span>
+                )}
               </td>
               <td className="channels">
                 {e.homepage && <ExternalLink href={e.homepage}>Website</ExternalLink>}
@@ -142,8 +188,8 @@ export function WatchlistView() {
               <td className="num mono">
                 {e.mentionClusters}
                 <div className="fine">{e.lastMention ? relTime(e.lastMention) : ''}</div>
+                {e.authoredPosts > 0 && <div className="fine">{e.authoredPosts} eigene</div>}
               </td>
-              <td className="num mono">{e.authoredPosts}</td>
               <td>
                 <button type="button" className="btn-small" onClick={() => toggle(e.id, false)}>
                   Entfernen

@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import type { ClusterItem } from '../types';
 import { ClaimBadge, VerificationBadge, ReasonList } from './bits';
-import { evidenceTone } from './EventCard';
+import { evidenceTone, entityHref, CompanyChip } from './EventCard';
 import { fmtDate, relTime } from '../util';
 
 interface Props {
@@ -21,8 +21,11 @@ export const ClusterRow = memo(function ClusterRow({ item, selected, onSelect, o
       className={`row ${selected ? 'is-selected' : ''} ${unread ? 'is-unread' : 'is-read'} tier-row-${item.relevance.tier}`}
       data-cluster-id={item.id}
       aria-current={selected ? 'true' : undefined}
+      onClick={(e) => {
+        if (!(e.target as HTMLElement).closest('a,button')) onSelect(item.id);
+      }}
     >
-      <button type="button" className="row-main" onClick={() => onSelect(item.id)} aria-label={`${item.title} öffnen`}>
+      <div className="row-main">
         <div className="row-top">
           <ClaimBadge claim={item.claimType} />
           {item.evidence ? (
@@ -47,8 +50,10 @@ export const ClusterRow = memo(function ClusterRow({ item, selected, onSelect, o
           </span>
         </div>
         <h3 className="row-title">
-          {unread && <span className="dot" aria-label="ungelesen" />}
-          {item.title}
+          <button type="button" className="row-open" onClick={() => onSelect(item.id)} aria-label={`${item.title} – Details öffnen`}>
+            {unread && <span className="dot" aria-label="ungelesen" />}
+            {item.title}
+          </button>
         </h3>
         {!compact && item.summary && (
           <p className="row-summary">
@@ -57,20 +62,35 @@ export const ClusterRow = memo(function ClusterRow({ item, selected, onSelect, o
           </p>
         )}
         <div className="row-meta">
-          {item.market && (item.market.labels.length > 0 || item.market.tickers.length > 0) && (
+          {item.market && (item.market.labels.length > 0 || item.market.tickers.length > 0 || item.market.companies.length > 0) && (
             <span className="mkt">
               {item.market.labels.map((l) => (
                 <span key={l} className="mkt-kind">
                   {l}
                 </span>
               ))}
-              {item.market.tickers.slice(0, 4).map((t) => (
-                <span key={t} className="ticker mono">
-                  {t}
-                </span>
+              {item.market.companies.slice(0, 3).map((co) => (
+                <CompanyChip key={co.id} c={co} />
               ))}
+              {item.market.tickers
+                .filter((t) => !item.market!.companies.some((co) => co.ticker === t))
+                .slice(0, 3)
+                .map((t) => (
+                  <a key={t} className="ticker mono" href={entityHref(t)} onClick={(e) => e.stopPropagation()}>
+                    {t}
+                  </a>
+                ))}
             </span>
           )}
+          {!item.market?.companies.length &&
+            item.entities
+              .filter((e) => e.watched)
+              .slice(0, 3)
+              .map((e) => (
+                <a key={e.id} className={`who ${e.type === 'person' ? 'person' : ''}`} href={entityHref(e.id)} onClick={(ev) => ev.stopPropagation()}>
+                  {e.name}
+                </a>
+              ))}
           {item.market?.speakers.slice(0, 2).map((s) => (
             <span key={s.id} className={`speaker speaker-${s.origin}`} title={s.origin === 'own' ? 'Eigene Aussage über verifizierten Kanal' : 'Aussage laut Medienbericht – Original nicht geprüft'}>
               „{s.name}“ {s.origin === 'own' ? '✓' : s.viaX ? '· X, laut Medien' : '· laut Medien'}
@@ -86,7 +106,7 @@ export const ClusterRow = memo(function ClusterRow({ item, selected, onSelect, o
           ))}
           {!compact && <ReasonList reasons={item.relevance.reasons} dense />}
         </div>
-      </button>
+      </div>
       <button
         type="button"
         className={`star ${item.bookmarked ? 'on' : ''}`}

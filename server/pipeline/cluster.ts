@@ -2,8 +2,8 @@ import type { DB, Row } from '../db.ts';
 import { all, one, run, nowIso, j, tx } from '../db.ts';
 import { tokenize, tfidf, cosine, strongIds, idConflict, numbersIn, shingles, jaccard, sha1, type Vec } from './text.ts';
 import { matchTopics, matchEntities, classifyClaim, attributeAuthor, isCorrectionText, denialMarker, strongCaveatMarker, availabilitySentence, type ClaimType } from './classify.ts';
-import { marketKinds, cashtags, reportedStatement, isCommentary, reportOrigin, summarizeEvidence, whyRelevant, SEC_ITEMS, MARKET_WEIGHT, MARKET_LABELS, type MarketKind, type EvidenceSummary } from './market.ts';
-import { titleKey, phraseAround, isTitleEcho, truncate } from './text.ts';
+import { marketKinds, cashtags, reportedStatement, isCommentary, reportOrigin, roundupSegments, quotedPhrases, phraseSimilar, summarizeEvidence, whyRelevant, SEC_ITEMS, MARKET_WEIGHT, MARKET_LABELS, type MarketKind, type EvidenceSummary } from './market.ts';
+import { titleKey, phraseAround, isTitleEcho, truncate, sentences } from './text.ts';
 
 const ROLE_RANK: Record<string, number> = { primary: 6, research: 5, person: 4, analysis: 3, media: 2, community: 1 };
 const DAY = 86400_000;
@@ -28,6 +28,8 @@ interface ClusterState {
   titleStrong: Set<string>;
   launch: boolean;
   titleOrgs: Set<string>;
+  /** Companies the event is about: named in the earliest report's headline (prevents drift via "A after B's rout" pieces). */
+  coreOrgs: Set<string>;
   kinds: Set<string>;
   hasFiling: boolean;
   filingOnly: boolean;
@@ -36,6 +38,7 @@ interface ClusterState {
   speakers: Set<string>;
   entities: Set<string>;
   titleVecs: Vec[];
+  quoteKeys: string[];
 }
 
 /** Aggregated items (Google News, SEC) carry their real publisher per post. */
@@ -103,6 +106,13 @@ export function enrichPosts(db: DB, everything = false): number[] {
       delete meta.viaX;
       delete meta.speakers;
       delete meta.about;
+      delete meta.claim;
+      delete meta.occasion;
+      meta.quoteKeys = quotedPhrases(p.title);
+      if (!meta.quoteKeys.length) delete meta.quoteKeys;
+      const segments = p.kind === 'hn_comment' || meta.filing ? null : roundupSegments(p.title);
+      if (segments) meta.roundup = segments;
+      else delete meta.roundup;
       if (author.confidence !== 'verified' && p.kind !== 'hn_comment' && !meta.filing) {
         const st = reportedStatement(p.title, body, persons, orgs);
         if (st) {
@@ -110,6 +120,8 @@ export function enrichPosts(db: DB, everything = false): number[] {
           meta.statementBy = st.speakers.map((s) => s.entityId).filter(Boolean);
           meta.about = st.about;
           meta.viaX = st.viaX;
+          meta.claim = st.claim || undefined;
+          meta.occasion = st.occasion ?? undefined;
         }
       }
       const speakerNames = (meta.speakers ?? []).map((s: { name: string }) => s.name);
@@ -171,6 +183,14 @@ function loadClusterState(db: DB, clusterId: number, idf: { df: Map<string, numb
     titleStrong: new Set(members.filter((m) => m.kind !== 'hn_comment').flatMap((m) => strongIds(m.title))),
     launch: members.some((m) => m.kind !== 'hn_comment' && LAUNCH_RE.test(m.title)),
     titleOrgs: new Set(members.flatMap((m) => j<any>(m.meta, {}).titleOrgs ?? [])),
+    coreOrgs: new Set<string>(
+      j<any>(
+        [...members]
+          .filter((m) => m.kind !== 'hn_comment')
+          .sort((a, b) => String(a.published_at ?? a.fetched_at).localeCompare(String(b.published_at ?? b.fetched_at)))[0]?.meta,
+        {},
+      ).titleOrgs ?? [],
+    ),
     kinds: new Set(members.flatMap((m) => j<any>(m.meta, {}).marketKinds ?? [])),
     hasFiling: members.some((m) => j<any>(m.meta, {}).filing),
     filingOnly: members.length > 0 && members.every((m) => j<any>(m.meta, {}).filing),
@@ -179,6 +199,7 @@ function loadClusterState(db: DB, clusterId: number, idf: { df: Map<string, numb
     speakers: new Set(members.flatMap((m) => (j<any>(m.meta, {}).speakers ?? []).map((s: any) => s.entityId ?? s.name))),
     entities: new Set(members.flatMap((m) => j<string[]>(m.entity_ids, []))),
     titleVecs: members.filter((m) => m.kind !== 'hn_comment' && !j<any>(m.meta, {}).filing).map((m) => tfidf(tokenize(m.title), idf.df, idf.n)),
+    quoteKeys: members.flatMap((m) => j<any>(m.meta, {}).quoteKeys ?? []),
   };
   for (const m of members) {
     const meta = j<Record<string, any>>(m.meta, {});
@@ -223,7 +244,9 @@ function describeNew(tokens: string[], text: string): string[] {
   return out;
 }
 
-function judgeNovelty(p: Row, src: Row, st: ClusterState, sources: Map<string, Row>): { novelty: Novelty; note: string; copyOf?: number } {
+const SPECULATIVE_FIGURE = /\b(could|might|may|would|undervalued|overvalued|target|forecasts?|predicts?|estimates?|projects?|potential(ly)?|valuation of|worth)\b/i;
+
+function judgeNovelty(p: Row, src: Row, st: ClusterState, sources: Map<string, Row>, people: { watched: Set<string>; affil: Map<string, string[]> } = { watched: new Set(), affil: new Map() }): { novelty: Novelty; note: string; copyOf?: number } {
   const meta = j<Record<string, any>>(p.meta, {});
   const lead = leadText(p);
   if (p.kind === 'release' && st.repo && meta.repo === st.repo) return { novelty: 'release', note: `Neuer Release ${meta.tag ?? ''}`.trim() };
@@ -241,19 +264,31 @@ function judgeNovelty(p: Row, src: Row, st: ClusterState, sources: Map<string, R
   }
   if (src.role === 'community' || p.kind === 'hn_story' || p.kind === 'hn_comment') return { novelty: 'reaction', note: p.kind === 'hn_comment' ? 'Kommentar in der Diskussion' : 'Community-Diskussion zum Ereignis' };
   if (meta.commentary) return { novelty: 'reaction', note: 'Kommentar/Einschätzung – kein neuer Sachverhalt' };
+  if (meta.roundup) return { novelty: 'reaction', note: 'Rundschau – fasst bekannte Vorgänge zusammen' };
   if (meta.filing) return { novelty: 'update', note: `SEC-Einreichung: ${(meta.filing.items ?? []).map((i: string) => `${i} ${SEC_ITEMS[i]?.label ?? ''}`.trim()).join('; ') || 'Pflichtmitteilung'}` };
   const newStrong = strongIds(lead).filter((s) => !st.strong.has(s));
   const newNums = numbersIn(lead).filter((n) => !st.numbers.has(n));
   const newKinds = (meta.marketKinds ?? []).filter((k: string) => k !== 'filing' && !st.kinds.has(k));
-  const newSpeakers = (meta.speakers ?? []).filter((s: any) => !st.speakers.has(s.entityId ?? s.name)).map((s: any) => s.name);
+  // Only statements of watched people or people speaking for a company of this event are new facts;
+  // analysts and investors quoted in follow-up pieces are assessments.
+  const relevantSpeaker = (s: any) => s.entityId && (people.watched.has(s.entityId) || (people.affil.get(s.entityId) ?? []).some((o) => st.titleOrgs.has(o)));
+  const speakersNew = (meta.speakers ?? []).filter((s: any) => !st.speakers.has(s.entityId ?? s.name));
+  const newSpeakers = speakersNew.filter(relevantSpeaker).map((s: any) => s.name);
   // Headline-only items (news aggregators) differ in wording all the time; only new facts count as progress there.
   const hasBody = String(p.content_text ?? '').replace(p.title, '').trim().length > 150;
+  if (!newKinds.length && !newSpeakers.length && speakersNew.length) {
+    return { novelty: 'reaction', note: `Einschätzung von ${speakersNew.map((s: any) => s.name).join(', ')} – kein neuer Sachverhalt` };
+  }
   const toks = [...new Set(tokenize(`${p.title} ${p.content_text}`))];
   const novelRatio = hasBody && toks.length ? toks.filter((t) => !st.tokens.has(t)).length / toks.length : 0;
   const parts: string[] = [];
   if (newKinds.length) parts.push(`neu: ${newKinds.map((k: string) => KIND_DE[k] ?? k).join(', ')}`);
   if (newSpeakers.length) parts.push(`Aussage von ${newSpeakers.join(', ')}`);
-  const phrases = describeNew([...newNums, ...newStrong], lead);
+  // Without article text only amounts and percentages count as new figures; ids from rewritten headlines don't.
+  // Forecasts and valuations ("could make $50B", "36% undervalued") are expectations, not facts.
+  const speculativeNum = (n: string) => SPECULATIVE_FIGURE.test(phraseAround(lead, n, 5, 3) ?? '');
+  const factNums = hasBody ? newNums : newNums.filter((n) => /^[$€£]|[mbt%]$/.test(n) && !speculativeNum(n));
+  const phrases = describeNew(hasBody ? [...factNums, ...newStrong] : factNums, lead);
   if (phrases.length) parts.push(`neue Angabe ${phrases.join(', ')}`);
   if (newKinds.length || newSpeakers.length || phrases.length || (hasBody && (newStrong.length || newNums.length >= 2 || novelRatio > 0.55))) {
     return { novelty: 'update', note: parts.length ? `${parts.join(' · ').replace(/^./, (c) => c.toUpperCase())}` : 'Ergänzende Informationen im Artikeltext' };
@@ -275,6 +310,8 @@ export function clusterPosts(db: DB): Set<number> {
   }
   const byUrl = (u: string) => [...states.values()].find((s) => s.urls.has(u) || s.links.has(u));
   const affil = new Map(all(db, 'SELECT id, orgs FROM entities').map((e) => [e.id as string, j<string[]>(e.orgs, [])]));
+  const watchedIds = new Set(all(db, 'SELECT id FROM entities WHERE watched=1').map((e) => e.id as string));
+  const orgEntities = all(db, `SELECT * FROM entities WHERE type='org'`);
 
   tx(db, () => {
     for (const p of pending) {
@@ -330,6 +367,32 @@ export function clusterPosts(db: DB): Set<number> {
         target = [...states.values()].find((s) => s.titleKeys.has(key) && !s.filingOnly && Math.abs(t - s.last) <= 7 * DAY);
         if (target) how = 'identische Schlagzeile';
       }
+      // Same quoted remark ("Six months behind is a great place to be") → reports of the same statement.
+      const pQuotes: string[] = meta.quoteKeys ?? [];
+      if (!target && pQuotes.length) {
+        target = [...states.values()].find((s) => (Math.abs(t - s.last) <= 4 * DAY || Math.abs(t - s.first) <= 4 * DAY) && s.quoteKeys.some((q) => pQuotes.some((x) => phraseSimilar(q, x))));
+        if (target) how = 'gleiches Zitat';
+      }
+      // Roundup ("Key facts: Tesla merger talks; revenue +161%; …"): attach to the event of the matching part.
+      if (!target && meta.roundup) {
+        let bestScore = 0;
+        for (const seg of meta.roundup as string[]) {
+          const segOrgs = matchEntities(seg, orgEntities);
+          const segKinds = marketKinds(seg, { orgsInTitle: segOrgs.length }).filter((k) => k !== 'filing');
+          if (!segOrgs.length || !segKinds.length) continue;
+          for (const s of states.values()) {
+            if (Math.abs(t - s.last) > 5 * DAY && Math.abs(t - s.first) > 5 * DAY) continue;
+            const so = segOrgs.filter((o) => s.titleOrgs.has(o)).length;
+            const sk = segKinds.filter((k) => s.kinds.has(k)).length;
+            const score = so + sk + s.titleKeys.size * 0.01;
+            if (so && sk && score > bestScore) {
+              bestScore = score;
+              target = s;
+              how = `Rundschau: Teil „${seg}“ betrifft dieses Ereignis`;
+            }
+          }
+        }
+      }
       // SEC filing → joins the media coverage of the same company event (e.g. 2.02 results ↔ earnings reports).
       if (!target && meta.filing && meta.entityId) {
         const fk = (meta.marketKinds ?? []).filter((k: string) => k !== 'filing');
@@ -361,7 +424,11 @@ export function clusterPosts(db: DB): Set<number> {
           const sharedOrgs = pOrgs.filter((o) => s.titleOrgs.has(o));
           const sharedKinds = pKinds.filter((k) => s.kinds.has(k));
           const strongKind = sharedKinds.some((k) => ['merger', 'ipo', 'earnings', 'guidance', 'leadership'].includes(k));
-          const sameStory = !samePublisher && !paperGate && near(120) && sharedKinds.length > 0 && (sharedOrgs.length >= 2 || (sharedOrgs.length >= 1 && strongKind && sim >= 0.25));
+          // An IPO or a credit rating action happens once per company within days: every piece about it belongs to that event.
+          const sameIpo = (sharedKinds.includes('ipo') || sharedKinds.includes('rating')) && sharedOrgs.some((o) => s.coreOrgs.has(o));
+          // "Merger uncertainty drags Tesla stock": a merger headline naming only parties of an ongoing two-party merger story.
+          const sameDeal = sharedKinds.includes('merger') && /\bmerg(?:er|e[sd]?|ing)\b/i.test(p.title) && s.titleOrgs.size >= 2 && pOrgs.length >= 1 && pOrgs.every((o: string) => s.titleOrgs.has(o));
+          const sameStory = !samePublisher && !paperGate && near(120) && sharedKinds.length > 0 && ((sharedOrgs.length >= 2 && (strongKind || sim >= 0.2)) || sameIpo || sameDeal || (sharedOrgs.length >= 1 && strongKind && sim >= 0.25));
           // Results day: a guidance/earnings event absorbs the stock reaction and remarks by the company's own people.
           const affiliatedSpeaker = pSpeakers.some((sp) => (affil.get(sp) ?? []).some((o) => sharedOrgs.includes(o)));
           const resultsDay =
@@ -405,7 +472,7 @@ export function clusterPosts(db: DB): Set<number> {
         }
       }
       if (target) {
-        const nov = judgeNovelty(p, src, target, sources);
+        const nov = judgeNovelty(p, src, target, sources, { watched: watchedIds, affil });
         const nmeta = nov.copyOf ? { ...meta, copyOf: nov.copyOf } : meta;
         run(db, 'UPDATE posts SET cluster_id=?, novelty=?, novelty_note=?, processed_hash=content_hash, meta=? WHERE id=?', target.id, nov.novelty, `${nov.note} · Zuordnung: ${how}`, JSON.stringify(nmeta), p.id);
         const evType = nov.novelty === 'release' ? 'release' : nov.novelty === 'correction' ? 'correction' : nov.novelty === 'update' ? 'new_info' : nov.novelty === 'reaction' ? 'reaction' : 'new_source';
@@ -497,6 +564,18 @@ export interface MarketStatement {
   about: string[];
   /** From an opinion/commentary piece – listed, but not shown as a speaker on the event card. */
   commentary?: boolean;
+  /** Content first: condensed statement (media wording for reported statements). */
+  claim?: string;
+  occasion?: string | null;
+  quoteKey?: string | null;
+  /** Whether `at` is the time of the statement (own channel) or only the publication time of a report. */
+  dateKind: 'statement' | 'publication';
+}
+
+export interface SourcedContext {
+  text: string;
+  postId: number;
+  publisher: string;
 }
 
 export interface MarketContext {
@@ -506,16 +585,44 @@ export interface MarketContext {
   companies?: { id: string; name: string; ticker: string | null; watched?: boolean }[];
   tickers?: string[];
   statements?: MarketStatement[];
-  filings?: { postId: number; company: string; items: string[]; at: string | null; url: string }[];
+  filings?: { postId: number; company: string; items: string[]; at: string | null; url: string; docs?: { type: string; label: string; url: string }[] }[];
   /** Price moves as written in reports (not price data). */
   reportedMoves?: { postId: number; text: string; publisher: string; at: string | null }[];
   developments?: { postId: number; at: string | null; text: string; publisher: string; kind: string }[];
-  why?: string;
+  /** Concrete, sourced reason why the event matters (a sentence from a report) – omitted if none exists. */
+  context?: SourcedContext | null;
   headlineOnlyCommentary?: boolean;
+}
+
+/** Words that state a concrete consequence (control, valuation, deadline, guidance, sanctions …). */
+const CONSEQUENCE = /\b(majority control|control of|valuation|valued at|worth \$|stake|shareholders?|deadline|by (?:december|january|year-end|the end of)|index inclusion|s&p 500 (?:entry|inclusion)|guidance|forecast|outlook|revenue|profit|margin|layoffs?|job cuts|antitrust|approv\w*|ban|fine[ds]?|tariffs?|export|subsid\w*|lawsuit|investigation|probe|pardon|resign\w*|ipo price|credit rating|downgrade|premium|dilut\w*|board|vote|congress|regulators?)\b/i;
+
+/**
+ * A concrete, citable reason from the sources (Axios-style "why it matters"), e.g.
+ * „A signed deal by December 31 would land days before the new Congress …“. Generic templates are not used.
+ */
+function concreteContext(factual: Row[], headline: string, sources: Map<string, Row>): SourcedContext | null {
+  const cands: { text: string; m: Row; score: number }[] = [];
+  const headKey = titleKey(headline);
+  for (const m of factual) {
+    const role = sources.get(m.source_id)?.role;
+    const texts = [...sentences(String(m.content_text ?? '')).slice(0, 6), m.title];
+    for (const t of texts) {
+      if (t.length < 40 || t.length > 260 || titleKey(t) === headKey || isTitleEcho(t, headline)) continue;
+      const cons = t.match(CONSEQUENCE);
+      if (!cons) continue;
+      const nums = numbersIn(t).filter((n) => /^[$€£]|[mbt%]$/.test(n)).length;
+      const score = 1 + (nums ? 1 : 0) + (t === m.title ? 0 : 0.8) + (role === 'primary' ? 1 : 0) + (/\b(would|will|could give|means|because|after|ahead of)\b/i.test(t) ? 0.5 : 0);
+      cands.push({ text: t, m, score });
+    }
+  }
+  const best = cands.sort((a, b) => b.score - a.score)[0];
+  return best ? { text: truncate(best.text, 240), postId: best.m.id, publisher: publisherOf(best.m, sources) } : null;
 }
 
 export function marketContext(members: Row[], main: Row[], entityIds: string[], entities: Map<string, Row>, sources: Map<string, Row>): MarketContext {
   const factual = main.filter((m) => !j<any>(m.meta, {}).commentary);
+  const headlineOf = (f: Row[], all_: Row[]) => (f.find((m) => !j<any>(m.meta, {}).filing) ?? all_[0])?.title ?? '';
   const count = new Map<string, number>();
   for (const m of factual) for (const k of j<any>(m.meta, {}).marketKinds ?? []) count.set(k, (count.get(k) ?? 0) + 1);
   // Commentary may only contribute a kind if no factual report exists at all.
@@ -538,18 +645,18 @@ export function marketContext(members: Row[], main: Row[], entityIds: string[], 
     if (m.author_confidence === 'verified' && m.author_entity_id && entities.get(m.author_entity_id)?.type === 'person') {
       const body = String(m.content_text ?? '');
       const quote = !isTitleEcho(body, m.title) ? truncate(body.split(/(?<=[.!?])\s/)[0] ?? body, 280) : undefined;
-      statements.push({ ...base, entityId: m.author_entity_id, name: entities.get(m.author_entity_id)!.name, role: entities.get(m.author_entity_id)!.role ?? '', origin: 'own', viaX: m.kind === 'x_post', quote, about: aboutNames });
+      statements.push({ ...base, entityId: m.author_entity_id, name: entities.get(m.author_entity_id)!.name, role: entities.get(m.author_entity_id)!.role ?? '', origin: 'own', viaX: m.kind === 'x_post', quote, about: aboutNames, claim: quote ?? m.title, occasion: m.kind === 'x_post' ? 'Social-Media-Post' : 'eigener Kanal', quoteKey: null, dateKind: 'statement' });
     }
     for (const sp of meta.speakers ?? []) {
       const e = sp.entityId ? entities.get(sp.entityId) : undefined;
-      statements.push({ ...base, entityId: e?.id ?? null, name: e?.name ?? sp.name, role: e?.role ?? '', origin: 'reported', viaX: !!meta.viaX, about: aboutNames, commentary: !!meta.commentary });
+      statements.push({ ...base, entityId: e?.id ?? null, name: e?.name ?? sp.name, role: e?.role ?? '', origin: 'reported', viaX: !!meta.viaX, about: aboutNames, commentary: !!meta.commentary, claim: meta.claim ?? '', occasion: meta.occasion ?? null, quoteKey: (meta.quoteKeys ?? [])[0] ?? null, dateKind: 'publication' });
     }
   }
   const filings = members
     .filter((m) => j<any>(m.meta, {}).filing)
     .map((m) => {
       const f = j<any>(m.meta, {}).filing;
-      return { postId: m.id, company: publisherOf(m, sources), items: (f.items ?? []).map((i: string) => `${i} ${SEC_ITEMS[i]?.label ?? ''}`.trim()), at: m.published_at, url: m.url };
+      return { postId: m.id, company: publisherOf(m, sources), items: (f.items ?? []).map((i: string) => `${i} ${SEC_ITEMS[i]?.label ?? ''}`.trim()), at: m.published_at, url: m.url, docs: f.docs ?? [] };
     });
   const reportedMoves = factual
     .filter((m) => (j<any>(m.meta, {}).marketKinds ?? []).includes('stock_move'))
@@ -571,9 +678,16 @@ export function marketContext(members: Row[], main: Row[], entityIds: string[], 
     filings,
     reportedMoves,
     developments,
-    why: whyRelevant(kinds, companies),
+    context: concreteContext(factual.filter((m) => !j<any>(m.meta, {}).roundup), headlineOf(factual, members), sources),
     headlineOnlyCommentary: factual.length === 0,
   };
+}
+
+/** The most useful document of a filing: press release exhibit, then the 8-K body, else the index page. */
+export function bestFilingDoc(meta: Record<string, any>): { url: string; filingLabel: string } | null {
+  const docs: { type: string; label: string; url: string }[] = meta?.filing?.docs ?? [];
+  const pick = docs.find((d) => d.type.startsWith('EX-99')) ?? docs.find((d) => /^(8-K|10-Q|10-K|6-K)$/.test(d.type));
+  return pick ? { url: pick.url, filingLabel: `SEC: ${pick.label}` } : null;
 }
 
 export function clusterEvidence(members: Row[], sources: Map<string, Row>, kinds: string[]): EvidenceSummary {
@@ -595,6 +709,7 @@ export function clusterEvidence(members: Row[], sources: Map<string, Row>, kinds
         filing: !!meta.filing,
         ownStatement: m.author_confidence === 'verified' && role !== 'primary',
         reportedStatement: (meta.speakers ?? []).length > 0,
+        ...(bestFilingDoc(meta) ?? {}),
       };
     });
   return summarizeEvidence(items, { kinds });
@@ -653,6 +768,10 @@ export function recomputeClusters(db: DB, ids: Iterable<number>) {
     const signature = sha1(members.map((m) => `${m.id}:${m.content_hash}`).join('|'));
     // Activity time = publication of members, or the time a member's content was revised.
     const last = Math.min(Date.now(), Math.max(...members.map((m) => Math.max(postTime(m), m.revision > 1 ? Date.parse(m.updated_at) : 0))));
+    // Material time: only reports that brought new facts (not repeats, commentary or roundups).
+    const material = members.filter((m) => ['new', 'update', 'correction', 'release'].includes(m.novelty) && !j<any>(m.meta, {}).commentary && !j<any>(m.meta, {}).roundup);
+    const lastMaterial = Math.min(Date.now(), Math.max(...(material.length ? material : members.slice(0, 1)).map(postTime)));
+    run(db, 'UPDATE clusters SET last_material_at=? WHERE id=?', new Date(lastMaterial).toISOString(), id);
     run(
       db,
       `UPDATE clusters SET title=CASE WHEN summary_method='llm' THEN title ELSE ? END, event_date=?, claim_type=?, verification=?, topic_ids=?, entity_ids=?, keyterms=?, primary_post_id=?, post_count=?, signature=?, has_discussion=?, last_updated_at=MAX(last_updated_at, ?), status='active' WHERE id=?`,

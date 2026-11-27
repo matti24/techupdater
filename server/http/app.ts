@@ -18,9 +18,9 @@ import { answerQuestion } from '../research/qa.ts';
 import { removePost } from '../pipeline/ingest.ts';
 import { processPending, reenrichAll, recomputeClusters, publisherOf, type MarketContext } from '../pipeline/cluster.ts';
 import { rankClusters, type Relevance, type Reason } from '../pipeline/rank.ts';
-import { CLAIM_LABELS } from '../pipeline/classify.ts';
-import { SEC_ITEMS } from '../pipeline/market.ts';
-import { truncate, isTitleEcho } from '../pipeline/text.ts';
+import { CLAIM_LABELS, strongCaveatMarker, termRegex } from '../pipeline/classify.ts';
+import { SEC_ITEMS, phraseSimilar } from '../pipeline/market.ts';
+import { truncate, isTitleEcho, sentences } from '../pipeline/text.ts';
 import { quotesFor, quotesEnabled } from '../connectors/quotes.ts';
 import { resolveClusterId } from '../pipeline/maintenance.ts';
 
@@ -58,7 +58,7 @@ function lookups(db: DB) {
 
 function listItem(c: Row, L: ReturnType<typeof lookups>, since: string, state: Row | undefined, members: Row[]) {
   const summary = j<any>(c.summary, null);
-  const rel: Relevance = { tier: 'niedrig', reasons: [], base: 0, ...j<Partial<Relevance>>(c.relevance, {}) };
+  const rel: Relevance = { tier: 'niedrig', reasons: [], base: 0, materiality: 0, materialReasons: [], ...j<Partial<Relevance>>(c.relevance, {}) };
   const reasons: Reason[] = [...rel.reasons];
   const isNew = c.first_seen_at > since && c.last_updated_at > since;
   const updatedSince = !isNew && c.last_updated_at > since && members.some((m) => m.fetched_at > since && m.novelty && ['update', 'correction', 'release'].includes(m.novelty));
@@ -70,7 +70,8 @@ function listItem(c: Row, L: ReturnType<typeof lookups>, since: string, state: R
   const hn = main.find((m) => m.kind === 'hn_story');
   return {
     id: c.id,
-    title: c.title,
+    // Newsletter tags like "[AINews]" are not part of the headline.
+    title: String(c.title).replace(/^\[[^\]]{2,24}\]\s*/, ''),
     // An excerpt that only repeats the headline adds nothing and is hidden.
     summary: summary && !isTitleEcho(summary.summary ?? '', c.title) ? truncate(summary.summary ?? '', 320) : '',
     evidence: (() => {
@@ -85,6 +86,21 @@ function listItem(c: Row, L: ReturnType<typeof lookups>, since: string, state: R
     eventDate: c.event_date,
     firstSeenAt: c.first_seen_at,
     lastUpdatedAt: c.last_updated_at,
+    lastMaterialAt: c.last_material_at ?? c.last_updated_at,
+    materiality: rel.materiality,
+    materialReasons: rel.materialReasons,
+    bestEvidence: (() => {
+      const ev = j<any>(c.evidence, {});
+      const p = ev.primary?.[0];
+      if (p) return { label: p.label, url: p.url, postId: p.postId };
+      // No primary source: the earliest factual report (no commentary, repeat or community post) is the best available evidence.
+      const reports = main
+        .filter((m) => L.sources.get(m.source_id)?.role !== 'community' && m.kind !== 'hn_story')
+        .sort((a, b) => String(a.published_at).localeCompare(String(b.published_at)));
+      const factual = reports.filter((m) => !j<any>(m.meta, {}).commentary && !j<any>(m.meta, {}).roundup && (m.novelty === 'new' || m.novelty === 'update' || m.novelty === 'correction'));
+      const first = factual[0] ?? reports.find((m) => !j<any>(m.meta, {}).commentary) ?? reports[0];
+      return first ? { label: `Erstbericht: ${publisherOf(first, L.sources) || 'Quelle'}`, url: first.url, postId: first.id } : null;
+    })(),
     topics: j<string[]>(c.topic_ids, []).filter((t) => L.topics.has(t)).map((t) => ({ id: t, name: L.topics.get(t)!.name })),
     entities: j<string[]>(c.entity_ids, []).map((e) => L.entities.get(e)).filter(Boolean).slice(0, 6).map((e) => ({ id: e!.id, name: e!.name, type: e!.type, watched: !!e!.watched })),
     postCount: main.length,
@@ -105,11 +121,16 @@ function listItem(c: Row, L: ReturnType<typeof lookups>, since: string, state: R
           labels: market.labels ?? [],
           tickers: market.tickers ?? [],
           significance: market.significance ?? 0,
-          speakers: [...new Map((market.statements ?? []).filter((s) => !s.commentary).map((s) => [s.entityId ?? s.name, { id: s.entityId ?? s.name, name: s.name, role: s.role, origin: s.origin, viaX: s.viaX }])).values()].slice(0, 4),
+          speakers: [...new Map((market.statements ?? []).filter((s) => !s.commentary).map((s) => [s.entityId ?? s.name, { id: s.entityId ?? s.name, entityId: s.entityId ?? null, name: s.name, role: s.role, origin: s.origin, viaX: s.viaX }])).values()].slice(0, 4),
           filings: (market.filings ?? []).length,
-          why: market.why ?? '',
+          context: market.context ?? null,
           companies: (market.companies ?? []).slice(0, 5),
-          developments: (market.developments ?? []).slice(-3),
+          // Overview cards show at most one material update; the full development stays in the detail view.
+          latestUpdate: [...(market.developments ?? [])].reverse().find((d) => d.kind === 'update' || d.kind === 'correction') ?? null,
+          topStatement: (() => {
+            const s = (market.statements ?? []).filter((x) => !x.commentary && x.claim).sort((a, b) => Number(b.origin === 'own') - Number(a.origin === 'own') || Number(!!b.entityId) - Number(!!a.entityId))[0];
+            return s ? { name: s.name, role: s.role, claim: s.claim, origin: s.origin, occasion: s.occasion ?? null, publisher: s.publisher, url: s.url, at: s.at, dateKind: s.dateKind } : null;
+          })(),
           reportedMoves: (market.reportedMoves ?? []).slice(-2),
           // A card in the event list needs a real market event: not only commentary, not only a routine filing.
           isEvent: !market.headlineOnlyCommentary && (market.kinds ?? []).some((k) => k !== 'filing'),
@@ -246,12 +267,19 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // ------------------------------------------------------------ briefing
   app.get('/api/briefing', async () => {
     const { since, firstVisit } = visitWindow(db, false);
-    const recent = all(db, `SELECT * FROM clusters WHERE status='active' AND topic_ids <> '[]' AND last_updated_at > ? ORDER BY score DESC LIMIT 300`, since);
+    // Pool: since the last visit, but at least 48 hours (fallback "zuletzt wesentlich").
+    const poolFrom = new Date(Math.min(Date.parse(since), Date.now() - 2 * DAY)).toISOString();
+    const recent = all(db, `SELECT * FROM clusters WHERE status='active' AND topic_ids <> '[]' AND last_updated_at > ? ORDER BY score DESC LIMIT 400`, poolFrom);
     const items = loadItems(db, recent, since).filter((i) => i.topics.length);
     const fresh = items.filter((i) => i.isNew).sort((a, b) => b.score - a.score);
-    const updates = items.filter((i) => i.updatedSince).sort((a, b) => b.score - a.score);
+    const updates = items.filter((i) => i.updatedSince).sort((a, b) => b.materiality - a.materiality || b.score - a.score);
     const disputed = loadItems(db, all(db, `SELECT * FROM clusters WHERE status='active' AND has_discussion=1 AND topic_ids <> '[]' AND last_updated_at > ? ORDER BY score DESC LIMIT 6`, new Date(Date.now() - 7 * DAY).toISOString()), since);
-    const top = fresh.slice(0, 12);
+    // The two-minute block: at most five material developments across all topics.
+    let essentials = pickHighlights(items, 5);
+    const essentialsMode = essentials.length ? 'since' : 'recent';
+    if (!essentials.length) essentials = recentMaterial(items, 3);
+    const essentialIds = new Set(essentials.map((i) => i.id));
+    const top = fresh.filter((i) => !essentialIds.has(i.id)).sort((a, b) => b.materiality - a.materiality || b.score - a.score).slice(0, 10);
     const mustRead = top
       .filter((i) => i.relevance.tier !== 'niedrig')
       .slice(0, 6)
@@ -278,8 +306,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       byVerification,
       byTopic: [...byTopic].map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n),
       market: { from: marketFrom, items: marketItems, statements },
+      essentials,
+      essentialsMode,
       top,
-      updates: updates.slice(0, 8),
+      updates: updates.filter((i) => !essentialIds.has(i.id)).slice(0, 8),
       disputed,
       mustRead,
       dataHealth: { failing, stale, lastCycle: one(db, `SELECT * FROM jobs WHERE name='cycle'`) ?? null, llm: llmEnabled(cfg) },
@@ -312,6 +342,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (qs.view === 'bookmarks') conds.push(`EXISTS (SELECT 1 FROM user_state u WHERE u.cluster_id=c.id AND u.bookmarked_at IS NOT NULL)`);
     if (qs.view === 'unread') conds.push(`NOT EXISTS (SELECT 1 FROM user_state u WHERE u.cluster_id=c.id AND u.read_at IS NOT NULL AND u.read_signature = c.signature)`);
     if (qs.view === 'discussions') conds.push('c.has_discussion = 1');
+    if (qs.view === 'watchlist') conds.push(`EXISTS (SELECT 1 FROM json_each(c.entity_ids) je JOIN entities e ON e.id = je.value WHERE e.watched = 1)`);
+    if (qs.view === 'primary') conds.push(`json_extract(c.evidence, '$.level') IN ('filing','official','original_statement','research')`);
     if (qs.view === 'threads') conds.push(`c.has_discussion = 0 AND (SELECT COUNT(*) FROM posts x WHERE x.cluster_id = c.id AND x.kind = 'hn_comment' AND x.status = 'active') >= 3`);
     if (qs.days) {
       conds.push('c.last_updated_at > ?');
@@ -335,9 +367,42 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         .sort((a, b) => (so.get(a.id) ?? 999) - (so.get(b.id) ?? 999) - (b.score - a.score) * 2)
         .slice(offset, offset + limit);
     } else rows = all(db, `SELECT c.* FROM clusters c WHERE ${conds.join(' AND ')} ORDER BY ${order} LIMIT ? OFFSET ?`, ...params, limit, offset);
-    let items = loadItems(db, rows, since);
+    let items: any[] = loadItems(db, rows, since);
     if (qs.sort !== 'time' && !searchOrder) items = items.sort((a, b) => b.score - a.score);
+    if (qs.view === 'discussions') items = items.map((i) => ({ ...i, objections: objectionsFor(i.id) }));
     return { total, items, since };
+  });
+
+  /** Concrete objections from the sources of an event: a sentence with a strong caveat, attributed to its publisher. */
+  function objectionsFor(clusterId: number) {
+    const L = lookups(db);
+    const out: { text: string; publisher: string; postId: number; url: string; kind: string }[] = [];
+    for (const m of all(db, `SELECT * FROM posts WHERE cluster_id = ? AND status='active' ORDER BY published_at`, clusterId)) {
+      const s = sentences(String(m.content_text ?? '').slice(0, 3000)).find((x) => strongCaveatMarker(x) && x.length >= 30 && x.length < 320);
+      if (s) out.push({ text: s, publisher: m.kind === 'hn_comment' ? 'HN-Kommentar' : publisherOf(m, L.sources) || 'Quelle', postId: m.id, url: m.url, kind: m.kind });
+      if (out.length >= 3) break;
+    }
+    return out;
+  }
+
+  // Live preview for topic rules: which recent posts would match these keywords and why.
+  app.post('/api/topics/preview', async (req) => {
+    const body = z.object({ keywords: z.array(z.string().min(1).max(80)).max(60), exclude: z.array(z.string().max(80)).max(60).optional() }).parse(req.body);
+    const kws = body.keywords.map((k) => k.trim()).filter(Boolean);
+    const excl = (body.exclude ?? []).map((k) => k.trim()).filter(Boolean);
+    if (!kws.length) return { items: [], scanned: 0 };
+    const rx = kws.map((k) => ({ k, re: termRegex(k) }));
+    const ex = excl.map((k) => termRegex(k));
+    const posts = all(db, `SELECT id, title, content_text, url, cluster_id, published_at FROM posts WHERE status='active' AND kind <> 'hn_comment' AND fetched_at > ? ORDER BY published_at DESC LIMIT 1500`, new Date(Date.now() - 14 * DAY).toISOString());
+    const items: any[] = [];
+    for (const p of posts) {
+      const text = `${p.title ?? ''} ${String(p.content_text ?? '').slice(0, 1500)}`;
+      if (ex.some((re) => re.test(text))) continue;
+      const matched = rx.filter((r) => r.re.test(text)).map((r) => r.k);
+      if (!matched.length) continue;
+      items.push({ id: p.id, title: p.title, url: p.url, clusterId: p.cluster_id, at: p.published_at, matched, inTitle: rx.filter((r) => r.re.test(p.title ?? '')).map((r) => r.k) });
+    }
+    return { scanned: posts.length, total: items.length, items: items.slice(0, 25) };
   });
 
   app.get('/api/clusters/:id', async (req, reply) => {
@@ -427,45 +492,125 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       ...(kind ? [from, kind] : [from]),
     );
     const items = loadItems(db, rows, since).filter((i) => i.market?.isEvent);
-    // Market significance first, then the general (explained) relevance.
-    return items.sort((a, b) => (b.market?.significance ?? 0) * 1.2 + b.score - ((a.market?.significance ?? 0) * 1.2 + a.score));
+    // Materiality first (type, watchlist, evidence), then the general relevance – not article volume.
+    return items.sort((a, b) => b.materiality * 1.5 + b.score - (a.materiality * 1.5 + a.score));
   }
 
-  /** Statements grouped per speaker and event: several reports about the same remark are one entry. */
-  function statementList(db: DB, from: string, watchedOnly: boolean) {
+  /**
+   * Statements grouped per speaker and remark: reports about the same remark (same event, same quoted phrase or
+   * nearly identical wording within four days) form one entry with several reports. Content comes first.
+   */
+  function statementList(db: DB, from: string, watchedOnly: boolean, filter?: { entityId?: string; aboutOrg?: string }) {
     const watched = new Set(all(db, 'SELECT id FROM entities WHERE watched=1').map((r) => r.id));
     const rows = all(db, `SELECT id, title, market, last_updated_at FROM clusters WHERE status='active' AND json_array_length(market, '$.statements') > 0 AND last_updated_at > ?`, from);
-    const groups = new Map<string, any>();
+    const tokens = (s: string) => new Set(s.toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, ' ').split(/\s+/).filter((w) => w.length > 2));
+    const similar = (a: string, b: string) => {
+      const ta = tokens(a);
+      const tb = tokens(b);
+      let n = 0;
+      for (const t of ta) if (tb.has(t)) n++;
+      return n / Math.max(1, Math.min(ta.size, tb.size)) >= 0.6;
+    };
+    const groups: any[] = [];
     for (const r of rows) {
-      for (const s of j<MarketContext>(r.market, {}).statements ?? []) {
+      const market = j<MarketContext>(r.market, {});
+      for (const s of market.statements ?? []) {
         if (watchedOnly && !(s.entityId && watched.has(s.entityId))) continue;
+        if (filter?.entityId && s.entityId !== filter.entityId) continue;
         if (s.at && s.at < from) continue;
-        const key = `${s.entityId ?? s.name}:${r.id}`;
-        let g = groups.get(key);
+        const speaker = s.entityId ?? s.name;
+        const g = groups.find(
+          (x) =>
+            x.speaker === speaker &&
+            (x.clusterIds.includes(r.id) ||
+              (s.at && x.lastAt && Math.abs(Date.parse(s.at) - Date.parse(x.lastAt)) < 4 * DAY &&
+                ((s.quoteKey && x.quoteKeys.some((q: string) => phraseSimilar(q, s.quoteKey!))) || (s.claim && x.claim && similar(s.claim, x.claim))))),
+        );
+        const report = { postId: s.postId, publisher: s.publisher, at: s.at, title: s.title, url: s.url, origin: s.origin, clusterId: r.id };
         if (!g) {
-          g = { key, entityId: s.entityId, name: s.name, role: s.role, watched: !!(s.entityId && watched.has(s.entityId)), clusterId: r.id, clusterTitle: r.title, origin: 'reported', viaX: false, quote: null, url: null, about: [], context: s.title, firstAt: s.at, lastAt: s.at, reports: [] };
-          groups.set(key, g);
+          groups.push({
+            key: `${speaker}:${r.id}:${s.postId}`,
+            speaker,
+            entityId: s.entityId,
+            name: s.name,
+            role: s.role,
+            watched: !!(s.entityId && watched.has(s.entityId)),
+            clusterId: r.id,
+            clusterIds: [r.id],
+            clusterTitle: r.title,
+            origin: s.origin,
+            viaX: s.viaX,
+            claim: s.claim || s.title,
+            quote: s.origin === 'own' ? (s.quote ?? null) : null,
+            url: s.origin === 'own' ? s.url : null,
+            occasion: s.occasion ?? null,
+            dateKind: s.dateKind ?? (s.origin === 'own' ? 'statement' : 'publication'),
+            quoteKeys: s.quoteKey ? [s.quoteKey] : [],
+            about: s.about ?? [],
+            context: s.title,
+            commentary: !!s.commentary,
+            firstAt: s.at,
+            lastAt: s.at,
+            reports: [report],
+          });
+          continue;
         }
+        if (!g.clusterIds.includes(r.id)) g.clusterIds.push(r.id);
         if (s.origin === 'own') {
           g.origin = 'own';
           g.quote = s.quote ?? g.quote;
           g.url = s.url;
+          g.claim = s.claim || g.claim;
+          g.dateKind = 'statement';
         }
+        if (s.quoteKey && !g.quoteKeys.includes(s.quoteKey)) g.quoteKeys.push(s.quoteKey);
+        g.occasion ??= s.occasion ?? null;
         g.viaX ||= s.viaX;
+        g.commentary &&= !!s.commentary;
         g.about = [...new Set([...g.about, ...(s.about ?? [])])];
         if (s.at && (!g.firstAt || s.at < g.firstAt)) {
           g.firstAt = s.at;
           g.context = s.title;
+          if (g.origin !== 'own' && s.claim) g.claim = s.claim;
         }
         if (s.at && (!g.lastAt || s.at > g.lastAt)) g.lastAt = s.at;
-        if (!g.reports.some((x: any) => x.postId === s.postId)) g.reports.push({ postId: s.postId, publisher: s.publisher, at: s.at, title: s.title, url: s.url, origin: s.origin });
+        if (!g.reports.some((x: any) => x.postId === s.postId)) g.reports.push(report);
       }
     }
-    return [...groups.values()]
-      .map((g) => ({ ...g, reports: g.reports.sort((a: any, b: any) => String(a.at).localeCompare(String(b.at))) }))
-      .sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
+    return groups
+      .map((g) => {
+        const reports = g.reports.sort((a: any, b: any) => String(a.at).localeCompare(String(b.at)));
+        const outlets = [...new Set(reports.map((x: any) => x.publisher))];
+        // Best available evidence: the original if fetched, otherwise the earliest report.
+        const best = g.origin === 'own' ? { label: 'Original', url: g.url } : { label: `Erstbericht (${reports[0].publisher})`, url: reports[0].url };
+        const evidence = g.origin === 'own' ? 'Original abgerufen' : `Wiedergabe in ${outlets.length} ${outlets.length === 1 ? 'Medium' : 'Medien'} – Original nicht geprüft`;
+        // The event the remark belongs to: the cluster holding most of its reports.
+        const counts = new Map<number, number>();
+        for (const x of reports) counts.set(x.clusterId, (counts.get(x.clusterId) ?? 0) + 1);
+        const clusterId = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+        return { ...g, reports, best, evidence, clusterId, clusterTitle: rows.find((r) => r.id === clusterId)?.title ?? g.clusterTitle };
+      })
+      .sort((a, b) => Number(b.watched && !b.commentary) - Number(a.watched && !a.commentary) || String(b.lastAt).localeCompare(String(a.lastAt)));
   }
 
+  /** Minimum materiality for the two-minute block (event type + watched company/person + evidence, see rank.ts). */
+  const MATERIAL_MIN = 2.5;
+  /** Top developments: new or materially updated, substantial, most material first – at most `limit`. */
+  function pickHighlights<T extends { isNew: boolean; updatedSince: boolean; materiality: number; lastMaterialAt: string }>(items: T[], limit = 5): T[] {
+    const fresh = (i: T) => 0.6 + 0.4 * Math.exp(-(Date.now() - Date.parse(i.lastMaterialAt)) / (48 * 3600_000));
+    return items
+      .filter((i) => (i.isNew || i.updatedSince) && i.materiality >= MATERIAL_MIN)
+      .sort((a, b) => b.materiality * fresh(b) - a.materiality * fresh(a))
+      .slice(0, limit);
+  }
+  /** When nothing material happened since the last visit: the most material developments of the last 48 hours, marked as already known. */
+  function recentMaterial<T extends { materiality: number; lastMaterialAt: string }>(items: T[], limit = 3): T[] {
+    const cutoff = Date.now() - 2 * DAY;
+    return items
+      .filter((i) => i.materiality >= MATERIAL_MIN && Date.parse(i.lastMaterialAt) > cutoff)
+      .sort((a, b) => b.materiality - a.materiality)
+      .slice(0, limit);
+  }
   /** Short, understandable reason for a failing source. */
   function friendlyError(raw: string | null): string {
     const e = String(raw ?? '');
@@ -519,7 +664,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       from,
     ).map((p) => {
       const m = j<any>(p.meta, {});
-      return { id: p.id, clusterId: p.cluster_id, title: p.title, url: p.url, at: p.published_at, company: m.publisher, ticker: m.ticker ?? null, items: (m.filing?.items ?? []).map((i: string) => ({ code: i, label: SEC_ITEMS[i]?.label ?? '' })), kinds: m.marketKinds ?? [] };
+      return { id: p.id, clusterId: p.cluster_id, title: p.title, url: p.url, at: p.published_at, company: m.publisher, entityId: m.entityId ?? null, ticker: m.ticker ?? null, items: (m.filing?.items ?? []).map((i: string) => ({ code: i, label: SEC_ITEMS[i]?.label ?? '' })), kinds: m.marketKinds ?? [], docs: m.filing?.docs ?? [] };
     });
     const all7 = marketEvents(db, from, since);
     const kindCounts: Record<string, number> = {};
@@ -527,10 +672,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const events = qs.kind ? marketEvents(db, from, since, qs.kind) : all7;
     // Highlights: new or materially updated since the last visit (at least the last 48 hours), most significant first.
     const hFrom = new Date(Math.min(Date.parse(since), Date.now() - 2 * DAY)).toISOString();
-    const highlights = (Date.parse(hFrom) < Date.parse(from) ? marketEvents(db, hFrom, since) : all7)
-      .filter((e) => e.isNew || e.updatedSince || e.lastUpdatedAt > hFrom)
-      .filter((e) => e.isNew || e.updatedSince || firstVisit)
-      .slice(0, 6);
+    const hPool = Date.parse(hFrom) < Date.parse(from) ? marketEvents(db, hFrom, since) : all7;
+    let highlights = pickHighlights(hPool, 5);
+    const highlightsMode = highlights.length ? 'since' : 'recent';
+    if (!highlights.length) highlights = recentMaterial(hPool, 3);
     const statements = statementList(db, from, qs.all !== '1').slice(0, 60);
     return {
       days,
@@ -538,6 +683,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       firstVisit,
       status: ingestStatus(),
       highlights,
+      highlightsMode,
       events: events.slice(0, 60),
       kindCounts,
       statements,
@@ -546,6 +692,70 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       topicEnabled: Boolean(one(db, `SELECT enabled FROM topics WHERE id='boerse'`)?.enabled),
     };
   });
+  // ------------------------------------------------------------ company / person view
+  function findEntity(key: string) {
+    return one(db, 'SELECT * FROM entities WHERE id = ? OR upper(ticker) = upper(?)', key, key);
+  }
+
+  /** Persons affiliated with an organisation (e.g. Jensen Huang → NVIDIA) and organisations of a person. */
+  function affiliations(e: Row) {
+    if (e.type === 'person') return j<string[]>(e.orgs, []).map((id) => findEntity(id)).filter(Boolean).map((o) => ({ id: o!.id, name: o!.name, ticker: o!.ticker ?? null }));
+    return all(db, `SELECT id, name, role FROM entities WHERE type='person' AND EXISTS (SELECT 1 FROM json_each(orgs) WHERE value = ?)`, e.id);
+  }
+
+  app.get('/api/entity/:key', async (req, reply) => {
+    const e = findEntity(decodeURIComponent((req.params as any).key));
+    if (!e) return reply.code(404).send({ error: 'Unternehmen bzw. Person nicht gefunden' });
+    const qs = req.query as Record<string, string>;
+    const days = Math.min(Number(qs.days ?? 30), 120);
+    const from = new Date(Date.now() - days * DAY).toISOString();
+    const { since } = visitWindow(db, false);
+    const rows = all(
+      db,
+      `SELECT c.* FROM clusters c WHERE c.status='active' AND c.last_updated_at > ? AND EXISTS (SELECT 1 FROM json_each(c.entity_ids) WHERE value = ?)
+       ORDER BY COALESCE(c.last_material_at, c.last_updated_at) DESC LIMIT 150`,
+      from,
+      e.id,
+    );
+    const items = loadItems(db, rows, since);
+    const isOrg = e.type !== 'person';
+    const aff = affiliations(e);
+    // Central = the event headline names the company (name, alias or ticker) or the person; or one of its people speaks.
+    const names = [e.name, ...j<string[]>(e.aliases, []), ...(e.ticker ? [e.ticker] : []), ...(isOrg ? [] : [String(e.name).split(' ').slice(-1)[0]])].filter((n) => n && n.length >= 2);
+    const nameRe = new RegExp(`(?<![\\p{L}\\p{N}])(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\p{L}\\p{N}])`, 'iu');
+    const speaksHere = (i: (typeof items)[number]) => (i.market?.speakers ?? []).some((s) => s.entityId === e.id || aff.some((p: any) => p.id === s.entityId));
+    const central = (i: (typeof items)[number]) => nameRe.test(i.title) || speaksHere(i);
+    // Material = substantial event type/evidence (see rank.ts); pure commentary is listed under mentions.
+    const material = (i: (typeof items)[number]) => i.materiality >= 2 && i.evidence?.level !== 'commentary';
+    const events = items.filter((i) => central(i) && material(i)).sort((a, b) => String(b.lastMaterialAt).localeCompare(String(a.lastMaterialAt))).slice(0, 15);
+    const mentions = items.filter((i) => !events.includes(i)).sort((a, b) => b.materiality - a.materiality).slice(0, 10);
+    const eventIds = new Set(events.map((ev) => ev.id));
+    const statements = isOrg
+      ? statementList(db, from, false).filter((s) => aff.some((p: any) => p.id === s.entityId) || (s.entityId && s.clusterIds.some((id: number) => eventIds.has(id))))
+      : statementList(db, from, false, { entityId: e.id });
+    const filings = all(db, `SELECT p.id, p.title, p.url, p.published_at, p.meta, p.cluster_id FROM posts p WHERE p.status='active' AND json_extract(p.meta, '$.entityId') = ? AND json_extract(p.meta, '$.filing') IS NOT NULL ORDER BY p.published_at DESC LIMIT 10`, e.id).map((p) => {
+      const m = j<any>(p.meta, {});
+      return { id: p.id, clusterId: p.cluster_id, title: p.title, at: p.published_at, url: p.url, items: (m.filing?.items ?? []).map((i: string) => ({ code: i, label: SEC_ITEMS[i]?.label ?? '' })), docs: m.filing?.docs ?? [] };
+    });
+    const official = all(
+      db,
+      `SELECT p.id, p.title, p.url, p.published_at, p.cluster_id, s.name source FROM posts p JOIN sources s ON s.id = p.source_id
+       WHERE p.status='active' AND s.entity_id = ? AND p.kind <> 'hn_comment' ORDER BY p.published_at DESC LIMIT 10`,
+      e.id,
+    );
+    return {
+      entity: { id: e.id, type: e.type, name: e.name, role: e.role, ticker: e.ticker ?? null, cik: e.cik ?? null, homepage: e.homepage ?? null, watched: !!e.watched, x_handle: e.x_handle ?? null, x_status: e.x_status },
+      affiliations: aff,
+      quotes: e.ticker ? quotesFor(db, [e.ticker]) : [],
+      quotesEnabled: quotesEnabled(cfg),
+      days,
+      events,
+      mentions,
+      statements: statements.slice(0, 20),
+      primary: { filings, official },
+    };
+  });
+
   // ------------------------------------------------------------ timeline
   app.get('/api/timeline', async (req) => {
     const qs = req.query as Record<string, string>;
@@ -557,6 +767,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (topic) {
       cond = `AND EXISTS (SELECT 1 FROM json_each(c.topic_ids) WHERE value = ?)`;
       params.push(topic);
+    }
+    // Company/person filter (ticker or id).
+    const ent = qs.entity ? findEntity(qs.entity) : undefined;
+    if (ent) {
+      cond += ` AND EXISTS (SELECT 1 FROM json_each(c.entity_ids) WHERE value = ?)`;
+      params.push(ent.id);
     }
     params.push(from);
     const clusters = all(db, `SELECT c.* FROM clusters c WHERE c.status='active' ${cond} AND COALESCE(c.event_date, c.first_seen_at) > ? ORDER BY COALESCE(c.event_date, c.first_seen_at) DESC LIMIT 200`, ...params);
@@ -570,7 +786,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
        FROM position_changes pc JOIN entities e ON e.id=pc.entity_id JOIN posts a ON a.id=pc.earlier_post_id JOIN posts b ON b.id=pc.later_post_id ${topic ? 'WHERE pc.topic_id = ?' : ''} ORDER BY pc.created_at DESC`,
       ...(topic ? [topic] : []),
     ).map((r) => ({ ...r, a_text: truncate(r.a_text ?? '', 400), b_text: truncate(r.b_text ?? '', 400) }));
-    return { topic, days, items, events, positionChanges: changes, positionChangesAvailable: llmEnabled(cfg) };
+    return { topic, entity: ent ? { id: ent.id, name: ent.name, type: ent.type, ticker: ent.ticker ?? null } : null, days, items, events, positionChanges: changes, positionChangesAvailable: llmEnabled(cfg) };
   });
 
   // ------------------------------------------------------------ research
@@ -620,7 +836,35 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const mentions = new Map(all(db, `SELECT value e, COUNT(*) n, MAX(last_updated_at) last FROM clusters, json_each(clusters.entity_ids) WHERE status='active' GROUP BY value`).map((r) => [r.e, r]));
     const authored = new Map(all(db, `SELECT author_entity_id e, COUNT(*) n FROM posts WHERE status='active' AND author_confidence='verified' GROUP BY author_entity_id`).map((r) => [r.e, r.n]));
     const channels = all(db, 'SELECT id, name, entity_id, connection, enabled FROM sources WHERE entity_id IS NOT NULL');
+    // Latest material event per company/person and latest statement per person (or company spokesperson).
+    const recent = all(db, `SELECT id, title, market, last_material_at, last_updated_at, relevance FROM clusters WHERE status='active' AND market <> '{}' AND last_updated_at > ? ORDER BY COALESCE(last_material_at, last_updated_at) DESC`, new Date(Date.now() - 60 * DAY).toISOString());
+    const lastEvent = new Map<string, any>();
+    const lastStatement = new Map<string, any>();
+    const ents = new Map(all(db, 'SELECT id, name, aliases, ticker FROM entities').map((e) => [e.id as string, e]));
+    // A company's "last event" must name it in the event headline – follow-up pieces mentioning it do not count.
+    const named = (id: string, title: string) => {
+      const e = ents.get(id);
+      if (!e) return false;
+      const names = [e.name, ...j<string[]>(e.aliases, []), ...(e.ticker ? [e.ticker] : [])].filter((n) => n && n.length >= 2);
+      return new RegExp(`(?<![\\p{L}\\p{N}])(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\p{L}\\p{N}])`, 'iu').test(title);
+    };
+    const cleanTitle = (t: string) => String(t).replace(/^\[[^\]]{2,24}\]\s*/, '');
+    for (const r of recent) {
+      const m = j<MarketContext>(r.market, {});
+      const isEvent = !m.headlineOnlyCommentary && (m.kinds ?? []).some((k) => k !== 'filing') && (j<any>(r.relevance, {}).materiality ?? 0) >= MATERIAL_MIN;
+      if (isEvent) for (const co of m.companies ?? []) if (!lastEvent.has(co.id) && named(co.id, r.title)) lastEvent.set(co.id, { clusterId: r.id, title: cleanTitle(r.title), at: r.last_material_at ?? r.last_updated_at, labels: m.labels ?? [] });
+      for (const s of (m.statements ?? []).filter((x) => x.entityId && !x.commentary)) {
+        const cur = lastStatement.get(s.entityId!);
+        // Prefer original (verified) statements; otherwise the latest reported one, labelled as such.
+        if (!cur || (s.origin === 'own' && cur.origin !== 'own') || (s.origin === cur.origin && String(s.at) > String(cur.at))) {
+          lastStatement.set(s.entityId!, { clusterId: r.id, claim: s.claim || s.title, origin: s.origin, at: s.at, publisher: s.publisher, url: s.url });
+        }
+        if (isEvent && !lastEvent.has(s.entityId!)) lastEvent.set(s.entityId!, { clusterId: r.id, title: cleanTitle(r.title), at: r.last_material_at ?? r.last_updated_at, labels: m.labels ?? [] });
+      }
+    }
     return all(db, 'SELECT * FROM entities ORDER BY watched DESC, type, name').map((e) => ({
+      lastEvent: lastEvent.get(e.id) ?? null,
+      lastStatement: lastStatement.get(e.id) ?? null,
       ...e,
       aliases: j(e.aliases, []),
       topics: j(e.topics, []),

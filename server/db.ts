@@ -252,6 +252,8 @@ function migrate(db: DB) {
   const cl = cols('clusters');
   if (!cl.has('market')) db.exec(`ALTER TABLE clusters ADD COLUMN market TEXT NOT NULL DEFAULT '{}'`);
   if (!cl.has('evidence')) db.exec(`ALTER TABLE clusters ADD COLUMN evidence TEXT NOT NULL DEFAULT '{}'`);
+  // Time of the last *material* change (new facts), independent of further articles without news.
+  if (!cl.has('last_material_at')) db.exec('ALTER TABLE clusters ADD COLUMN last_material_at TEXT');
   if (!cols('posts').has('title_key')) {
     db.exec('ALTER TABLE posts ADD COLUMN title_key TEXT');
     const upd = db.prepare('UPDATE posts SET title_key=? WHERE id=?');

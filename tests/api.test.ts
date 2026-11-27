@@ -51,8 +51,11 @@ test('briefing, detail view and read state work end-to-end', async () => {
   await app.inject({ method: 'POST', url: '/api/visit', headers: hdr });
   const b = (await app.inject({ method: 'GET', url: '/api/briefing', headers: H })).json();
   assert.ok(b.newCount >= 1);
-  assert.ok(b.top.every((i: any) => i.relevance.reasons.length > 0), 'every item explains its relevance');
-  const id = b.top.find((i: any) => /GPT-6\.2/.test(i.title)).id;
+  const shown = [...b.essentials, ...b.top];
+  assert.ok(b.essentials.length <= 5, 'the two-minute block holds at most five developments');
+  assert.ok(shown.every((i: any) => i.relevance.reasons.length > 0), 'every item explains its relevance');
+  assert.ok(!b.top.some((i: any) => b.essentials.some((e: any) => e.id === i.id)), 'no item appears twice');
+  const id = shown.find((i: any) => /GPT-6\.2/.test(i.title)).id;
   const d = (await app.inject({ method: 'GET', url: `/api/clusters/${id}`, headers: H })).json();
   assert.equal(d.posts.length, 2);
   assert.ok(d.summaryFull.facts.every((f: any) => f.source_ids.every((sid: number) => d.posts.some((p: any) => p.id === sid))), 'facts cite cluster members only');

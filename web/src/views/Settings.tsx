@@ -1,7 +1,70 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useApp } from '../App';
-import { useData } from '../util';
+import { useData, relTime } from '../util';
+
+interface Preview {
+  scanned: number;
+  total: number;
+  items: { id: number; title: string; url: string; clusterId: number | null; at: string | null; matched: string[]; inTitle: string[] }[];
+}
+
+const splitKw = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
+
+/** Which recent posts these keywords would match – to spot misassignments before saving. */
+function TopicPreview({ keywords }: { keywords: string }) {
+  const { openCluster } = useApp();
+  const [p, setP] = useState<Preview | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    const kws = splitKw(keywords);
+    if (!kws.length) {
+      setP(null);
+      return;
+    }
+    let live = true;
+    const t = setTimeout(async () => {
+      try {
+        const r = await api.post<Preview>('/api/topics/preview', { keywords: kws.slice(0, 60) });
+        if (live) {
+          setP(r);
+          setErr(null);
+        }
+      } catch (e) {
+        if (live) setErr((e as Error).message);
+      }
+    }, 350);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [keywords]);
+  if (err) return <div className="error-box">Vorschau fehlgeschlagen: {err}</div>;
+  if (!p) return null;
+  return (
+    <div className="topic-preview" aria-live="polite">
+      <div className="fine">
+        Vorschau: <strong>{p.total}</strong> von {p.scanned} Beiträgen der letzten 14 Tage passen. Treffer nur im Text (nicht in der Schlagzeile) sind häufiger Fehlzuordnungen.
+      </div>
+      <ul>
+        {p.items.slice(0, 8).map((i) => (
+          <li key={i.id}>
+            {i.clusterId ? (
+              <button type="button" className="link-btn" onClick={() => openCluster(i.clusterId)}>
+                {i.title}
+              </button>
+            ) : (
+              <span>{i.title}</span>
+            )}{' '}
+            <span className="fine">
+              · {relTime(i.at)} · {i.inTitle.length ? `Schlagzeile: ${i.inTitle.join(', ')}` : <em>nur im Text: {i.matched.join(', ')}</em>}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 interface Topic {
   id: string;
@@ -16,6 +79,7 @@ function TopicEditor({ t, onSaved }: { t: Topic; onSaved: () => void }) {
   const [kw, setKw] = useState(t.keywords.join(', '));
   const [desc, setDesc] = useState(t.description);
   const [saving, setSaving] = useState(false);
+  const [preview, setPreview] = useState(false);
   const dirty = kw !== t.keywords.join(', ') || desc !== t.description;
   const save = async () => {
     setSaving(true);
@@ -60,11 +124,19 @@ function TopicEditor({ t, onSaved }: { t: Topic; onSaved: () => void }) {
         Suchbegriffe (Komma-getrennt; kurze Großbuchstaben-Kürzel wie „GPU“ werden exakt gesucht)
         <textarea rows={3} value={kw} onChange={(e) => setKw(e.target.value)} />
       </label>
-      {dirty && (
-        <button type="button" className="btn-small primary" onClick={save} disabled={saving}>
-          {saving ? 'Ordne neu zu …' : 'Speichern & neu zuordnen'}
-        </button>
-      )}
+      <div className="topic-actions">
+        {dirty && (
+          <button type="button" className="btn-small primary" onClick={save} disabled={saving}>
+            {saving ? 'Ordne neu zu …' : 'Speichern & neu zuordnen'}
+          </button>
+        )}
+        {!dirty && (
+          <button type="button" className="btn-small" aria-expanded={preview} onClick={() => setPreview((v) => !v)}>
+            {preview ? 'Vorschau ausblenden' : 'Vorschau passender Meldungen'}
+          </button>
+        )}
+      </div>
+      {(dirty || preview) && <TopicPreview keywords={kw} />}
     </div>
   );
 }
@@ -120,6 +192,7 @@ export function SettingsView() {
             {msg && <span className="fine">{msg}</span>}
           </div>
         </form>
+        {nt.keywords.trim() && <TopicPreview keywords={nt.keywords} />}
       </section>
     </div>
   );

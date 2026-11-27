@@ -133,25 +133,26 @@ export function SourcesView() {
         </div>
       </div>
 
+      <div className="stat-caption fine">Aktueller Zustand jeder Quelle (nach ihrem jeweils letzten Abruf):</div>
       <div className="stat-row">
         <div className="stat">
           <div className="stat-n mono">{counts.connected ?? 0}</div>
-          <div className="stat-l">verbunden</div>
+          <div className="stat-l">jetzt verbunden</div>
         </div>
         <div className="stat">
           <div className="stat-n mono">{counts.error ?? 0}</div>
-          <div className="stat-l">mit Fehler</div>
+          <div className="stat-l">jetzt mit Abruffehler</div>
         </div>
         <div className="stat">
           <div className="stat-n mono">{(counts.needs_credentials ?? 0) + (counts.budget_exhausted ?? 0)}</div>
-          <div className="stat-l">Zugang/Budget fehlt</div>
+          <div className="stat-l">ohne Zugang/Budget</div>
         </div>
         <div className="stat">
           <div className="stat-n mono">{counts.disabled ?? 0}</div>
           <div className="stat-l">deaktiviert</div>
         </div>
         <div className="stat wide">
-          <div className="stat-l">Letzter Lauf</div>
+          <div className="stat-l">Ergebnis des letzten Gesamtlaufs</div>
           <div>
             {s?.job.running ? (
               <strong>
@@ -159,7 +160,14 @@ export function SourcesView() {
               </strong>
             ) : s?.lastCycle ? (
               <>
-                {relTime(s.lastCycle.last_finished_at)} · {lastCycle?.summary?.ok ?? '?'} ok, {lastCycle?.summary?.failed ?? '?'} fehlgeschlagen, {lastCycle?.summary?.newItems ?? 0} neue Beiträge
+                {relTime(s.lastCycle.last_finished_at)} · {lastCycle?.summary?.ok ?? '?'} erfolgreich abgerufen, {lastCycle?.summary?.failed ?? '?'} nicht erfolgreich
+                {lastCycle?.summary?.errors !== undefined && lastCycle.summary.failed > 0 && (
+                  <>
+                    {' '}
+                    (davon {lastCycle.summary.errors} mit Abruffehler, {lastCycle.summary.notConnected} ohne Zugang)
+                  </>
+                )}
+                , {lastCycle?.summary?.newItems ?? 0} neue Beiträge
               </>
             ) : (
               'noch kein Lauf'

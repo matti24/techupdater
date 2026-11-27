@@ -15,6 +15,80 @@ export interface Relevance {
   tier: 'hoch' | 'mittel' | 'niedrig';
   reasons: Reason[];
   base: number;
+  /** How substantial the event is (type, watchlist, evidence, statements) – independent of article volume. */
+  materiality: number;
+  materialReasons: string[];
+}
+
+const KIND_MATERIALITY: Record<string, number> = {
+  earnings: 3,
+  guidance: 3,
+  merger: 2.5,
+  ipo: 2,
+  regulation: 2,
+  leadership: 2,
+  investment: 1.5,
+  funding: 1.2,
+  rating: 1.8,
+  product: 1,
+  macro: 1,
+  capital: 0.8,
+  stock_move: 0.8,
+  filing: 0.5,
+};
+
+const TUTORIAL = /^(how (?:to|we|i)|q&a|build(?:ing)?|prepar(?:e|ing)|optimi[sz](?:e|ing)|getting started|a (?:guide|look)|guide|tutorial|deep dive|inside|behind the|lessons|best practices|tips|using|run(?:ning)?|accelerat(?:e|ing)|scaling|deploy(?:ing)?|fine-?tun(?:e|ing)|train(?:ing)?|benchmarking|case study|spotlight|meet|celebrating|recap|this week|weekly|monthly)\b|\b(how to|step-by-step|tutorial|cookbook|best practices)\b/i;
+const LAUNCH = /\b(introducing|launch(?:es|ed|ing)?|now (?:available|generally available|in (?:preview|beta|ga))|generally available|release[sd]?|announc(?:es|ed|ing)|unveil(?:s|ed)?|debuts?|rolls? out|open[- ]sources?|v?\d+\.\d+(?:\.\d+)?)\b/i;
+
+/**
+ * Materiality: what makes an event worth a top spot in a two-minute briefing. Article volume only adds a small,
+ * capped amount; repeats and commentary add nothing.
+ */
+export function computeMateriality(cluster: Row, members: Row[], watched: Map<string, Row>): { score: number; reasons: string[] } {
+  const market = j<MarketContext>(cluster.market, {});
+  const ev = j<any>(cluster.evidence, {});
+  const reasons: string[] = [];
+  if (market.headlineOnlyCommentary) return { score: 0, reasons: ['nur Kommentare/Einschätzungen'] };
+  let score = 0;
+  const kinds = (market.kinds ?? []).filter((k) => k !== 'filing' || (market.kinds ?? []).length === 1);
+  const isMarket = kinds.length > 0;
+  const title = String(cluster.title ?? '');
+  // Guides, tutorials, case studies and blog features are useful reading, not developments.
+  const howto = !isMarket && TUTORIAL.test(title);
+  if (isMarket) {
+    const k = kinds.reduce((a, b) => ((KIND_MATERIALITY[b] ?? 0) > (KIND_MATERIALITY[a] ?? 0) ? b : a));
+    score += KIND_MATERIALITY[k] ?? 0;
+    reasons.push(`Ereignistyp: ${market.labels?.[market.kinds!.indexOf(k)] ?? k}`);
+  } else if (howto) {
+    reasons.push('Anleitung/Fachbeitrag – keine neue Entwicklung');
+  } else {
+    // Tech news without market event: a launch (new model/product/version) counts, other blog posts barely.
+    const claim = cluster.claim_type;
+    if ((claim === 'release' || claim === 'announcement') && LAUNCH.test(title)) {
+      score += 2;
+      reasons.push(claim === 'release' ? 'Veröffentlichung/Launch' : 'Ankündigung');
+    } else if (claim === 'release' || claim === 'announcement') score += 0.6;
+    else if (claim === 'research') score += 0.4;
+    else score += 0.3;
+  }
+  const titleOrgs = new Set(members.flatMap((m) => j<any>(m.meta, {}).titleOrgs ?? []));
+  const watchedOrgs = [...titleOrgs].filter((o) => watched.has(o));
+  const watchedSpeakers = (market.statements ?? []).filter((s) => s.entityId && watched.has(s.entityId) && !s.commentary);
+  if (watchedOrgs.length && !howto) {
+    score += isMarket ? 1.5 : 1;
+    reasons.push(`beobachtet: ${watchedOrgs.map((o) => watched.get(o)!.name).slice(0, 3).join(', ')}`);
+  } else if (!howto && j<string[]>(cluster.entity_ids, []).some((e) => watched.has(e))) score += 0.5;
+  if (watchedSpeakers.length) {
+    score += 1;
+    reasons.push(`Aussage von ${[...new Set(watchedSpeakers.map((s) => s.name))].slice(0, 2).join(', ')}`);
+  }
+  if (ev.level === 'filing' || ev.level === 'official' || ev.level === 'original_statement') {
+    // For tech news the source is usually the company blog anyway; it backs the fact but is not itself news.
+    score += isMarket ? 1.5 : howto ? 0 : 0.5;
+    if (!howto) reasons.push('Primärquelle');
+  } else if (ev.level === 'multi_media') score += ev.speculative ? 0.3 : 0.8;
+  score += Math.min(0.4, Math.log10(1 + (ev.outlets ?? 0)) * 0.3);
+  return { score: Math.round(score * 100) / 100, reasons };
 }
 
 const DAY = 86400_000;
@@ -113,12 +187,13 @@ export function computeRelevance(cluster: Row, members: Row[], sources: Map<stri
   const comments = hn.reduce((a, m) => a + Number(j<any>(m.meta, {}).comments ?? 0), 0);
   if (hn.length) reasons.push({ factor: 'discussion', label: 'Community-Diskussion', detail: `Hacker News: ${comments} Kommentare (Resonanz fließt nur gedämpft ein)`, effect: 'up', weight: Math.min(0.8, Math.log10(1 + comments) / 3) });
 
-  // 7) recency
-  const ageDays = (Date.now() - Date.parse(cluster.last_updated_at)) / DAY;
+  // 7) recency – measured from the last material change, so a further article without news does not refresh it
+  const ageDays = (Date.now() - Date.parse(cluster.last_material_at ?? cluster.last_updated_at)) / DAY;
   const decay = Math.exp(-Math.max(0, ageDays) / 5);
   const base = reasons.reduce((a, r) => a + r.weight, 0) * (0.4 + 0.6 * decay);
   if (ageDays > 7) reasons.push({ factor: 'recency', label: 'Älter als eine Woche', detail: 'Wird mit der Zeit niedriger priorisiert.', effect: 'down', weight: 0 });
-  return { tier: base >= 6 ? 'hoch' : base >= 3.5 ? 'mittel' : 'niedrig', reasons, base };
+  const mat = computeMateriality(cluster, members, watched);
+  return { tier: base >= 6 ? 'hoch' : base >= 3.5 ? 'mittel' : 'niedrig', reasons, base, materiality: mat.score, materialReasons: mat.reasons };
 }
 
 export function rankClusters(db: DB, ids?: Iterable<number>) {

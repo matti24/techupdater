@@ -87,6 +87,10 @@ export function createJobRunner(db: DB, cfg: AppConfig, fetch: SafeFetch) {
       sources: s.length,
       ok: s.filter((x) => x.ok).length,
       failed: s.filter((x) => !x.ok).length,
+      // "not successful" splits into real fetch errors and sources that cannot run without credentials/budget.
+      errors: s.filter((x) => !x.ok && x.connection === 'error').length,
+      notConnected: s.filter((x) => !x.ok && (x.connection === 'needs_credentials' || x.connection === 'budget_exhausted')).length,
+      failedSources: s.filter((x) => !x.ok).map((x) => ({ id: x.sourceId, connection: x.connection })),
       newItems: s.reduce((a, x) => a + (x.stats?.newItems ?? 0), 0),
       updatedItems: s.reduce((a, x) => a + (x.stats?.updatedItems ?? 0), 0),
       analysis: r.analysis,

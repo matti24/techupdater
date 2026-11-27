@@ -9,6 +9,7 @@ export type MarketKind =
   | 'regulation'
   | 'leadership'
   | 'funding'
+  | 'rating'
   | 'investment'
   | 'product'
   | 'stock_move'
@@ -24,6 +25,7 @@ export const MARKET_LABELS: Record<MarketKind, string> = {
   regulation: 'Regulierung/Recht',
   leadership: 'Führungswechsel',
   funding: 'Finanzierung/Bewertung',
+  rating: 'Rating/Bonität',
   investment: 'Investition',
   product: 'Produktentscheidung',
   stock_move: 'Kursbewegung',
@@ -42,6 +44,7 @@ export const MARKET_WEIGHT: Record<MarketKind, number> = {
   leadership: 1.6,
   investment: 1.4,
   funding: 1.4,
+  rating: 1.5,
   stock_move: 1.2,
   filing: 1.2,
   macro: 1.5,
@@ -59,7 +62,7 @@ const PRODUCT_TERM = '(?:[A-Z][\\w-]*|apps?|features?|products?|services?|tools?
 const PRODUCT_MERGE = new RegExp(`\\b[Mm]erg(?:es|ed|ing|er of)\\s+(?:its\\s+|the\\s+|two\\s+)?${PRODUCT_TERM}\\s+(?:and|with|into)\\s+${PRODUCT_TERM}\\b`);
 const ACQUIRE = /\b(acquires|acquired by|to acquire|agrees? to (?:buy|acquire)|buys (?:\w+ ){0,3}(?:for|in a) \$|takeover|buyout|tender offer|(?<!data |image |signal |customer |talent |user |land |skill |knowledge )acquisitions? (?:of|for|deal|talks|bid)|übernahme)/i;
 /** "Personalis Acquisition" – a capitalised company name before the noun (case-sensitive on purpose). */
-const NAMED_ACQUISITION = /\b(?!(?:Data|Image|Talent|Customer|User|Signal|Land|Skill|Knowledge|The|A|An|Its|Of|For|Robot)\b)[A-Z][\w-]+ [Aa]cquisition\b/;
+const NAMED_ACQUISITION = /\b(?!(?:Data|Image|Talent|Customer|User|Signal|Land|Skill|Knowledge|The|A|An|Its|Of|For|Robot)\b)[A-Z][\w-]+ [Aa]cquisition\b(?! (?:Corp|Corporation|Company|Co\b|Holdings|Inc|Ltd|Partners)| ?\([A-Z]{2,6}\b)/;
 const MERGE = /\b(mergers?|merge[sd]?|merging|fusion|fusionieren)\b/i;
 
 const RULES: [MarketKind, RegExp][] = [
@@ -68,7 +71,9 @@ const RULES: [MarketKind, RegExp][] = [
   ['guidance', /\b(guidance|outlook|forecasts? (?:for|of|cut|raised)|(?:cuts?|raises?|lowers?|lifts?|slashes?|trims?|boosts?) (?:its |full-year |annual |sales |revenue )*(?:forecast|outlook|guidance|target)|prognose)\b/i],
   ['regulation', /\b(antitrust|ftc|doj|lawsuits?|sues|sued|probe|investigation|fined|fine of|subpoena|export (?:controls?|ban|curbs?|restrictions?)|regulators?|eu commission|tariffs?|kartell|pardon\w*|indict\w*|court rul\w*|ruling)\b/i],
   ['leadership', /\b(steps? down|resigns?|resignation|reinstate[sd]?|ousted|returns? as (?:ceo|chief)|back as (?:\w+ )?ceo|appoint(?:s|ed)? .{0,30}(?:ceo|cfo|chair)|names? .{0,30}(?:ceo|cfo|chair)|new ceo|interim ceo|departure of|succession)\b/i],
-  ['funding', /\b(raises? \$|funding round|series [a-f]\b|valued at|valuation of|credit facilit\w*|bond (?:sale|offering)|debt (?:offering|raise)|stake in|credit rating|downgrade|rating could be cut)\b/i],
+  ['funding', /\b(raises? \$|funding round|series [a-f]\b|valued at|valuation of|credit facilit\w*|bond (?:sale|offering)|debt (?:offering|raise)|stake in)\b/i],
+  // Credit rating actions by agencies – not analyst buy/sell ratings.
+  ['rating', /\b(credit (?:rating|warning|outlook|downgrade|upgrade)|rating could be (?:cut|downgraded|raised)|(?:moody'?s|fitch|s&p(?: global)?(?: ratings)?)\b.{0,40}\b(?:downgrade\w*|upgrade\w*|rating|outlook|credit))\b/i],
   ['investment', /\b(invest(?:s|ing|ment)? (?:of )?\$?\d|capex|capital expenditure|(?:to build|builds?) .{0,30}(?:plant|fab|factory|data cent(?:er|re))|data cent(?:er|re)s? (?:deal|investment|project|plan)|\$\d+(?:\.\d+)? ?(?:billion|bn|trillion) (?:investment|plan|deal|commitment)|commits? \$)/i],
   ['stock_move', /\b(?:shares?|stocks?) (?:jump|jumps|surge|surges|soar|soars|sink|sinks|slide|slides|fall|falls|fell|drop|drops|dropped|plunge|plunges|rally|rallies|tumble|tumbles|slump|slumps|slumped|pop|pops|climb|climbs|rise|rises|rose|sank)\b|\b(?:slides?|falls?|fell|drops?|sinks?|sank|jumps?|surges?|soars?|rises?|rose|gains?|tumbles?|plunges?|climbs?|rall(?:y|ies)|dips?|sheds?|loses?|slumps?)\s+(?:as much as |more than |nearly |about )?\d+(?:\.\d+)?\s?%|sell-?off|all-time high|record high|(?:market (?:cap|value)) (?:of|hits|tops|passes)|after-hours|premarket|aktie (?:steigt|fällt|bricht)/i],
   ['macro', /\b(federal reserve|interest rates?|rate cuts?|rate hikes?|inflation|cpi|jobs report|treasury yields?|recession|leitzins)\b/i],
@@ -98,7 +103,7 @@ export function marketKinds(title: string, opts: { orgsInTitle?: number } = {}):
 }
 
 /** Opinion, forecasts and buy/sell advice: useful context, but never an event of its own. */
-const COMMENTARY = /\?\s*$|^(prediction|opinion|analysis|column|commentary|exclusive interview|why|how|what|thinking of|here'?s)\b|\b(should you buy|is it time to buy|(?:buy|sell) (?:this|these|the) stock|stocks? to buy|a (?:smart|great|good) buy|here'?s (?:why|what|how|my)|what investors need to know|could be worth|will be worth|history says|my .{0,20}prediction|i (?:hate|love|bought|sold)|(?:\d+|three|two|five) (?:reasons|stocks|things)|smartest|millionaire|retire|best .{0,20}stocks?|worst .{0,20}stocks?|vs\.? .{0,20}which|investors should|is .{0,30}a buy|buy (?:the )?dip|explained|what (?:it|this) means)\b/i;
+const COMMENTARY = /\?\s*$|^(prediction|opinion|analysis|column|commentary|exclusive interview|why|how|what|thinking of|here'?s)\b|\b(should you buy|is it time to buy|(?:buy|sell) (?:this|these|the) stock|stocks? to buy|a (?:smart|great|good) buy|here'?s (?:why|what|how|my)|what investors need to know|could be worth|will be worth|history says|my .{0,20}prediction|i (?:hate|love|bought|sold)|(?:\d+|three|two|five) (?:reasons|stocks|things)|smartest|millionaire|retire|best .{0,20}stocks?|worst .{0,20}stocks?|vs\.? .{0,20}which|investors should|is .{0,30}a buy|buy (?:the )?dip|explained|what (?:it|this) means|undervalued|overvalued|price target|could (?:soar|double|triple|reach|hit|climb|surge|skyrocket|crash|plunge))\b/i;
 export const isCommentary = (title: string) => COMMENTARY.test(normalizeDashes(title));
 
 export function cashtags(text: string): string[] {
@@ -135,6 +140,10 @@ const VERB_RE = new RegExp(`\\b(${VERB_LIST})\\b`, 'i');
 /** Words that may precede a speaker's name ("Nvidia CEO Jensen Huang", "President Trump"). */
 const ROLE_WORDS = /^(ceo|cfo|cto|chief|executive|founder|co-founder|cofounder|chair|chairman|chairwoman|president|vice|former|billionaire|boss|head|director|secretary|senator|sen\.|rep\.|governor|fed|minister|chancellor|analyst|investor|the|of|and|&|its|his|her|nvidia|tesla|spacex|openai|apple|microsoft|google|alphabet|amazon|meta|amd|intel|us|u\.s\.|white|house)$/i;
 const SKIP_SUBJECT = /^(reportedly|also|now|just|again|publicly|privately|quietly|repeatedly|finally|officially)$/i;
+/** Capitalised headline words that never belong to a person's name ("Here's What History Says …"). */
+const NOT_NAME = /^(here['’]?s|what|why|how|who|when|where|which|this|that|these|those|history|everyone|everybody|nobody|someone|wall|street|market|markets|stock|stocks|shares|ai|tech|report|reports|data|study|new|top|big|key|why['’]s)$/i;
+/** Verbs that introduce what was said; for other verbs (apologizes, defends, slams …) the verb is part of the content. */
+const CONTENT_VERB = /^(says|said|tells|told|tweets|tweeted|posts|posted|writes|wrote|warns|warned|claims|claimed|predicts|predicted|argues|argued|insists|insisted|reveals|revealed|admits|admitted|sagt|erklärt|warnt)$/i;
 const INSTITUTIONS = /^(white house|wall street|supreme court|the report|report|reports|analysts?|investors?|sources|officials|lawmakers|senators|democrats|republicans|regulators|critics|experts|study|survey|data|filing|lawsuit|court|judge)$/i;
 const OUTLETS = /\b(reuters|bloomberg|cnbc|wsj|wall street journal|financial times|ft|new york times|nyt|ny post|new york post|the information|axios|semafor|business insider|forbes|the verge|techcrunch|fox news|cnn|associated press|ap)\b/i;
 
@@ -148,6 +157,83 @@ export interface StatementInfo {
   about: string[];
   viaX: boolean;
   verb: string;
+  /** What was said, condensed from the headline (media wording, not a verified quote). */
+  claim: string;
+  /** Occasion if the report names it (earnings call, interview, memo, …). */
+  occasion: string | null;
+  /** Normalised quoted phrase, used to recognise reports of the same remark. */
+  quoteKey: string | null;
+}
+
+/** Quoted phrases in a headline („…“, "…", ‘…’) with at least three words, normalised. */
+export function quotedPhrases(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/["“„«‘']([^"“”„»«‘’']{12,160})["”“»’']/g)) {
+    const norm = m[1].toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim();
+    if (norm.split(' ').length >= 3) out.push(norm);
+  }
+  return out;
+}
+
+export function phraseSimilar(a: string, b: string): boolean {
+  const ta = new Set(a.split(' '));
+  const tb = new Set(b.split(' '));
+  let inter = 0;
+  for (const t of ta) if (tb.has(t)) inter++;
+  return inter / Math.max(1, Math.min(ta.size, tb.size)) >= 0.75;
+}
+
+const OCCASIONS: [RegExp, string][] = [
+  [/\b(earnings call|conference call|investor call|analyst call|q[1-4] call)\b/i, 'Earnings Call'],
+  [/\b(town ?hall|all-hands|staff meeting|internal meeting)\b/i, 'interne Mitarbeiterversammlung'],
+  [/\b(memo|internal email|letter to (?:staff|employees))\b/i, 'internes Memo'],
+  [/\bshareholder letter|letter to shareholders\b/i, 'Aktionärsbrief'],
+  [/\b(annual meeting|shareholder meeting|agm)\b/i, 'Hauptversammlung'],
+  [/\b(podcast)\b/i, 'Podcast'],
+  [/\binterview\b/i, 'Interview'],
+  [/\b(keynote|conference|summit|forum|davos|ces|gtc|build|i\/o|wwdc|re:invent)\b/i, 'Konferenz/Keynote'],
+  [/\b(testimony|hearing|senate|congress)\b/i, 'Anhörung'],
+  [/\b(on X|X post|tweet|posted|truth social)\b/i, 'Social-Media-Post'],
+  [/\b(press conference|briefing|oval office|reporters)\b/i, 'Pressegespräch'],
+];
+
+export function statementOccasion(text: string): string | null {
+  for (const [re, label] of OCCASIONS) if (re.test(text)) return label;
+  return null;
+}
+
+/** Condensed content of a reported statement: the part after "X says", or the quote/clause before ", says X". */
+export function statementClaim(text: string, verbIndex: number, verb: string, inverted: boolean): string {
+  let s = inverted ? text.slice(0, verbIndex).replace(/[,–—:-]\s*$/, '') : CONTENT_VERB.test(verb) ? text.slice(verbIndex + verb.length) : text.slice(verbIndex);
+  if (!inverted) {
+    const before = text.slice(0, verbIndex);
+    // "“Six months behind …”: Nadella admits …" – the quote before the speaker is the content.
+    const leadQuote = before.match(/^["“„‘']([^"”“’']{8,})["”’']/);
+    if (leadQuote) s = leadQuote[1];
+  }
+  s = s
+    .trim()
+    .replace(/^(?:that|,|:)\s*/i, '');
+  if (/^(tells|told)$/i.test(verb)) s = s.replace(/^(?:\S+\s+){1,3}?(?=(?:that|he|she|it|they|we|i|the)\s)/i, '').replace(/^that\s+/i, '');
+  s = s
+    .split(/(?<=[.!?”"])\s+(?=[A-Z])|\s+[–—|]\s+|\.\s+That['’]s\b/)[0]
+    .replace(/^["“„‘']+|["”’'.]+$/g, '')
+    .replace(/^‘|’$/g, '')
+    .trim();
+  // Unbalanced quote marks left over from cutting the headline.
+  // Apostrophes inside words ("doesn’t") are not quote marks.
+  const closing = (s.match(/(?<!\p{L})’|’(?!\p{L})/gu) ?? []).length;
+  if ((s.match(/‘/g) ?? []).length !== closing) s = s.replace(/‘|(?<!\p{L})’|’(?!\p{L})/gu, '');
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+}
+
+/** Roundup/briefing headlines that bundle several topics ("Key facts: A; B; C"). */
+export function roundupSegments(title: string): string[] | null {
+  const t = normalizeDashes(title);
+  const prefixed = /^(key facts|morning brief(?:ing)?|evening brief(?:ing)?|what we'?re watching|stocks to watch|market (?:wrap|recap)|daily (?:brief|recap)|week in review|news (?:roundup|digest)|tech news|top stories)\b\s*[:|–-]\s*/i.test(t);
+  const body = t.replace(/^[^:]{0,40}:\s*/, prefixed ? '' : '$&');
+  const parts = body.split(/\s*[;|]\s*/).map((s) => s.trim()).filter((s) => s.length > 6);
+  return prefixed || parts.length >= 3 ? (parts.length ? parts : [body]) : null;
 }
 
 function esc(s: string) {
@@ -181,7 +267,7 @@ function speakersFromSubject(subject: string, persons: Row[], orgs: Row[]): Spea
     if (orgs.some((o) => new RegExp(`(?:^|\\s)${esc(o.name)}$`, 'i').test(chunk))) continue;
     const nameWords = words.filter((w) => /^[A-Z][\w.'’-]+$/.test(w) && !ROLE_WORDS.test(w));
     const name = nameWords.slice(-3).join(' ');
-    if (nameWords.length >= 2 && !INSTITUTIONS.test(name) && !OUTLETS.test(name)) out.push({ entityId: null, name });
+    if (nameWords.length >= 2 && !nameWords.some((w) => NOT_NAME.test(w)) && !INSTITUTIONS.test(name) && !OUTLETS.test(name)) out.push({ entityId: null, name });
   }
   return out;
 }
@@ -196,12 +282,16 @@ export function reportedStatement(title: string, lead: string, persons: Row[], o
     if (!text) continue;
     let speakers: Speaker[] = [];
     let verb = '';
+    let verbIndex = 0;
+    let inverted = false;
     // Inverted attribution: "…, said Nvidia CEO Jensen Huang"
     const inv = text.match(/[,"”’:]\s*(?:said|says|according to)\s+((?:[A-Z][\w.'’-]+\s+){0,4}[A-Z][\w.'’-]+)/);
     if (inv) {
       const p = matchPerson(inv[1], persons) ?? persons.find((x) => inv[1].includes(x.name));
       if (p) speakers = [{ entityId: p.id, name: p.name }];
       verb = 'said';
+      verbIndex = inv.index ?? 0;
+      inverted = true;
     }
     if (!speakers.length) {
       const m = text.match(VERB_RE);
@@ -214,12 +304,22 @@ export function reportedStatement(title: string, lead: string, persons: Row[], o
         const words = before.split(/\s+/).filter((w) => !SKIP_SUBJECT.test(w));
         if (words.length && words.length <= 7) speakers = speakersFromSubject(words.join(' '), persons, orgs);
         verb = m[1];
+        verbIndex = m.index;
       }
     }
     if (speakers.length) {
       const speakerIds = new Set(speakers.map((s) => s.entityId));
       const about = persons.filter((p) => !speakerIds.has(p.id) && new RegExp(`\\b(?:${esc(p.name)}|${esc(String(p.name).split(' ').slice(-1)[0])})\\b(?!\\s+Accounts?\\b)`).test(title)).map((p) => p.id);
-      return { speakers, about, viaX: /\b(on X|in an? (?:X )?post|posted on|tweet(?:ed|s)?|X post|wrote on X|said on X|auf X)\b/i.test(`${title} ${lead.slice(0, 400)}`), verb };
+      const quotes = quotedPhrases(text);
+      return {
+        speakers,
+        about,
+        viaX: /\b(on X|in an? (?:X )?post|posted on|tweet(?:ed|s)?|X post|wrote on X|said on X|auf X)\b/i.test(`${title} ${lead.slice(0, 400)}`),
+        verb,
+        claim: statementClaim(text, verbIndex, verb, inverted),
+        occasion: statementOccasion(`${title} ${lead.slice(0, 400)}`),
+        quoteKey: quotes[0] ?? null,
+      };
     }
   }
   return null;
@@ -281,6 +381,8 @@ interface EvidenceInput {
   filing: boolean;
   ownStatement: boolean;
   reportedStatement: boolean;
+  /** Best direct document of a filing (press release exhibit or 8-K body). */
+  filingLabel?: string;
 }
 
 /** Evidence wording that names the backed fact, e.g. "Mehrere Medien berichten über Gespräche" instead of "bestätigt". */
@@ -302,7 +404,7 @@ export function summarizeEvidence(items: EvidenceInput[], topicHint: { kinds: st
   const about = topicHint.kinds.includes('merger') || topicHint.kinds.includes('ipo') ? 'Gespräche/Pläne' : 'Pläne bzw. Möglichkeiten';
   const originList = [...origins.keys()];
   const primary = [
-    ...filings.map((f) => ({ postId: f.id, label: 'SEC-Einreichung', url: f.url })),
+    ...filings.map((f) => ({ postId: f.id, label: f.filingLabel ?? 'SEC-Einreichung (Index)', url: f.url })),
     ...official.map((o) => ({ postId: o.id, label: o.ownStatement ? `Originalaussage (${o.publisher})` : `Offizielle Mitteilung (${o.publisher})`, url: o.url })),
     ...research.map((r) => ({ postId: r.id, label: 'Preprint', url: r.url })),
   ].slice(0, 6);

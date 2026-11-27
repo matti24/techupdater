@@ -109,7 +109,9 @@ test('SEC connector verifies the filer identity per CIK and turns 8-K items into
   assert.equal(p.author_confidence, 'publisher');
   const kinds = j<any>(p.meta, {}).marketKinds;
   assert.ok(kinds.includes('merger') && kinds.includes('earnings') && kinds.includes('filing'));
-  assert.ok(requested.every((u) => u.startsWith('https://www.sec.gov/') && u.includes('type=8-K')));
+  assert.ok(requested.every((u) => u.startsWith('https://www.sec.gov/')), 'only SEC hosts are contacted');
+  assert.ok(requested.some((u) => u.includes('type=8-K')), 'the 8-K feed is queried');
+  assert.ok(requested.filter((u) => !u.includes('type=8-K')).every((u) => /-index\.htm$/.test(u)), 'besides the feed only the filing index page is fetched');
 });
 
 test('Google News connector strips the publisher suffix and keeps the real publisher per article', async () => {

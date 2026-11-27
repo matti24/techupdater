@@ -130,6 +130,8 @@ export const secConnector: Connector = {
           eventDate: e.updated ?? e.published,
           kind: 'article',
           meta: { publisher: c.name, filing: { form, items: meaningful, accession: acc, cik: c.cik }, entityId: c.id, ticker: c.ticker ?? undefined },
+          // Direct links to the filed documents (8-K body, press release exhibit) – fetched once per filing.
+          volatileMeta: await filingDocsMeta(ctx, `${c.cik}:${acc}`, e.url, { form, items: meaningful, accession: acc, cik: c.cik }, headers),
           links: [],
         });
       }
@@ -141,6 +143,51 @@ export const secConnector: Connector = {
     };
   },
 };
+
+export interface FilingDoc {
+  type: string;
+  label: string;
+  url: string;
+}
+
+/** Readable label; the exhibit description or file name reveals press releases ("q326earningsrelease.htm"). */
+export function filingDocLabel(type: string, desc: string, url: string): string {
+  if (!type.startsWith('EX-99')) return `${type}-Dokument`;
+  const file = url.split('/').pop() ?? '';
+  if (/press|release|earnings|\bpr\b|ex99-?1/i.test(desc) || /press|release|earnings|[-_]pr[-_.]/i.test(file)) return `Pressemitteilung (${type})`;
+  if (/letter|shareholder/i.test(`${desc} ${file}`)) return `Aktionärsbrief (${type})`;
+  if (/presentation|slides|deck/i.test(`${desc} ${file}`)) return `Präsentation (${type})`;
+  return `Anlage ${type}${desc && desc !== type ? ` – ${desc}` : ''}`;
+}
+
+/** Parses the document table of an EDGAR filing index page. */
+export function parseFilingIndex(html: string): FilingDoc[] {
+  const table = html.match(/<table class="tableFile"[\s\S]*?<\/table>/)?.[0] ?? '';
+  const docs: FilingDoc[] = [];
+  for (const row of table.match(/<tr[\s\S]*?<\/tr>/g) ?? []) {
+    const cells = [...row.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((m) => m[1]);
+    if (cells.length < 4) continue;
+    const href = cells[2].match(/href="([^"]+)"/)?.[1];
+    const type = cleanText(cells[3]).toUpperCase();
+    if (!href || !/^(8-K|10-Q|10-K|6-K|EX-99(?:\.\d+)?)$/.test(type)) continue;
+    const desc = cleanText(cells[1]);
+    const url = `https://www.sec.gov${href.replace(/^\/ix\?doc=/, '')}`;
+    docs.push({ type, label: filingDocLabel(type, desc, url), url });
+  }
+  return docs.slice(0, 6);
+}
+
+async function filingDocsMeta(ctx: ConnectorContext, externalId: string, indexUrl: string, filing: Record<string, unknown>, headers: Record<string, string>) {
+  const existing = ctx.db.prepare(`SELECT meta FROM posts WHERE source_id=? AND external_id=?`).get(ctx.source.id, externalId) as { meta: string } | undefined;
+  const known = existing ? JSON.parse(existing.meta || '{}').filing?.docs : undefined;
+  if (known) return { filing: { ...filing, docs: known } };
+  try {
+    const res = await ctx.fetch(indexUrl, { minIntervalMs: 250, headers, retries: 1 });
+    return { filing: { ...filing, docs: parseFilingIndex(res.body) } };
+  } catch {
+    return undefined;
+  }
+}
 
 export function filingOf(meta: Record<string, any>) {
   return meta?.filing ? (meta.filing as { form: string; items: string[]; accession: string }) : null;

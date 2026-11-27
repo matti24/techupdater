@@ -5,7 +5,8 @@ import { useApp } from '../App';
 import { useRoute, setParam, useData } from '../util';
 import { ClusterRow } from '../components/ClusterRow';
 import { useClusterList } from '../components/useClusterList';
-import { Empty, CLAIM_LABEL, VERIFICATION } from '../components/bits';
+import { Empty, CLAIM_LABEL, VERIFICATION, ExternalLink } from '../components/bits';
+import { entityHref } from '../components/EventCard';
 
 interface Props {
   mode: 'feed' | 'discussions';
@@ -16,6 +17,8 @@ const VIEWS: [string, string][] = [
   ['', 'Alle'],
   ['unread', 'Ungelesen'],
   ['bookmarks', 'Lesezeichen'],
+  ['watchlist', 'Meine Watchlist'],
+  ['primary', 'Primärquellen'],
 ];
 
 export function FeedView({ mode, searchRef }: Props) {
@@ -57,7 +60,8 @@ export function FeedView({ mode, searchRef }: Props) {
   }, []);
 
   const topicName = overview?.topics.find((t) => t.id === p.get('topic'))?.name;
-  const heading = mode === 'discussions' ? 'Diskussionen & Gegenpositionen' : topicName ? topicName : p.get('view') === 'bookmarks' ? 'Lesezeichen' : p.get('view') === 'unread' ? 'Ungelesen' : 'Signal-Feed';
+  const viewLabel = VIEWS.find(([v]) => v && v === p.get('view'))?.[1];
+  const heading = mode === 'discussions' ? 'Diskussionen & Gegenpositionen' : topicName ? topicName : viewLabel ?? 'Signal-Feed';
   const unreadIds = useMemo(() => items.filter((i) => !i.read || i.changedSinceRead).map((i) => i.id), [items]);
 
   const markAllRead = async () => {
@@ -73,7 +77,11 @@ export function FeedView({ mode, searchRef }: Props) {
           <p className="sub">
             {mode === 'discussions'
               ? 'Meldungen mit Einwänden, Widersprüchen oder unterschiedlichen Positionen. Nur wo Quellen tatsächlich voneinander abweichen.'
-              : `${data?.total ?? '…'} Meldungen${p.get('entity') ? ` zu „${p.get('entity')}“` : ''}, sortiert nach ${p.get('sort') === 'time' ? 'Zeit' : 'nachvollziehbarer Relevanz'}.`}
+              : p.get('view') === 'primary'
+                ? `${data?.total ?? '…'} Meldungen, die durch eine Primärquelle belegt sind: SEC-Einreichung, offizielle Mitteilung, Originalaussage oder Paper.`
+                : p.get('view') === 'watchlist'
+                  ? `${data?.total ?? '…'} Meldungen zu Unternehmen und Personen auf Ihrer Watchlist.`
+                  : `${data?.total ?? '…'} Meldungen${p.get('entity') ? ` zu „${p.get('entity')}“` : ''}, sortiert nach ${p.get('sort') === 'time' ? 'Zeit' : 'nachvollziehbarer Relevanz'}.`}
           </p>
         </div>
         <div className="head-actions">
@@ -142,16 +150,41 @@ export function FeedView({ mode, searchRef }: Props) {
 
       {p.get('entity') && (
         <div className="filter-note">
-          Gefiltert nach Eintrag <strong>{p.get('entity')}</strong>{' '}
+          Gefiltert nach Eintrag <strong>{p.get('entity')}</strong> · <a href={entityHref(p.get('entity')!)}>Unternehmens-/Personenansicht</a>{' '}
           <button type="button" className="link-btn" onClick={() => setParam('entity', undefined)}>
             Filter entfernen
           </button>
         </div>
       )}
+      {mode === 'discussions' && overview && !overview.llm.enabled && (
+        <div className="info-box" role="note">
+          <strong>KI nicht konfiguriert:</strong> Positionen werden nicht automatisch zusammengefasst. Gezeigt werden Meldungen mit ausdrücklichen Einwänden oder Widersprüchen in den Quellen – jeweils mit dem wörtlichen Satz und seiner Quelle. Ob ein echter Widerspruch oder nur unterschiedliche Bedingungen vorliegen, prüfen Sie in der Quellenansicht. KI einrichten: siehe <a href="#/sources">Quellen &amp; Status</a>.
+        </div>
+      )}
       {error && <div className="error-box">Konnte Meldungen nicht laden: {error}</div>}
       <div className={`list ${loading && !data ? 'is-loading' : ''}`}>
         {items.map((i) => (
-          <ClusterRow key={i.id} item={i} selected={i.id === (openId ?? cursor)} onSelect={(id) => openCluster(id)} onBookmark={bookmark} />
+          <div key={i.id} className={mode === 'discussions' ? 'disc-item' : 'row-wrap'}>
+            <ClusterRow item={i} selected={i.id === (openId ?? cursor)} onSelect={(id) => openCluster(id)} onBookmark={bookmark} />
+            {mode === 'discussions' && (i.objections?.length ?? 0) > 0 && (
+              <ul className="objections" aria-label="Belegte Einwände">
+                {i.objections!.map((o) => (
+                  <li key={o.postId}>
+                    <span className="obj-kind">Einwand</span> „{o.text}“{' '}
+                    <span className="fine">
+                      – <ExternalLink href={o.url}>{o.publisher} ↗</ExternalLink>
+                    </span>
+                  </li>
+                ))}
+                <li className="fine">
+                  Gehört zum Ereignis:{' '}
+                  <button type="button" className="link-btn" onClick={() => openCluster(i.id)}>
+                    {i.title}
+                  </button>
+                </li>
+              </ul>
+            )}
+          </div>
         ))}
         {data && !items.length && (
           <Empty title={mode === 'discussions' ? 'Keine Diskussionen mit echten Gegenpositionen' : 'Keine Meldungen für diese Filter'}>

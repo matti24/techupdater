@@ -3,7 +3,7 @@ import type { ClusterDetail as Detail, PostView, SummaryFull } from '../types';
 import { api } from '../api';
 import { ClaimBadge, VerificationBadge, NoveltyBadge, ReasonList, Cite, ExternalLink, ROLE_LABEL, TierBadge, CLAIM_LABEL, VERIFICATION } from './bits';
 import { OriginBadge } from './Statements';
-import { QuoteLine, evidenceTone } from './EventCard';
+import { QuoteLine, evidenceTone, entityHref, CompanyChip } from './EventCard';
 import { setParam } from '../util';
 import { fmtDate, fmtDateTime, hostOf, navigate, relTime } from '../util';
 
@@ -170,8 +170,12 @@ export function ClusterDetailPane({ id, onClose, onChanged }: Props) {
               <dd>{fmtDateTime(d.firstSeenAt)}</dd>
             </div>
             <div>
-              <dt>Zuletzt ergänzt</dt>
-              <dd>{relTime(d.lastUpdatedAt)}</dd>
+              <dt>Letzter neuer Sachverhalt</dt>
+              <dd title={fmtDateTime(d.lastMaterialAt)}>{relTime(d.lastMaterialAt)}</dd>
+            </div>
+            <div>
+              <dt>Letzte Quelle</dt>
+              <dd title={fmtDateTime(d.lastUpdatedAt)}>{relTime(d.lastUpdatedAt)}</dd>
             </div>
             <div>
               <dt>Quellen</dt>
@@ -183,10 +187,10 @@ export function ClusterDetailPane({ id, onClose, onChanged }: Props) {
           {d.entities.length > 0 && (
             <div className="entity-line">
               {d.entities.map((e) => (
-                <button key={e.id} type="button" className={`entity-chip ${e.watched ? 'watched' : ''}`} onClick={() => navigate('feed', { entity: e.id })} title="Alle Meldungen zu diesem Eintrag">
+                <a key={e.id} className={`entity-chip ${e.watched ? 'watched' : ''}`} href={entityHref(e.id)} title={e.type === 'person' ? 'Personenansicht: Aussagen und Ereignisse' : 'Unternehmensansicht: Ereignisse, Aussagen, Primärquellen'}>
                   {e.type === 'person' ? '👤 ' : ''}
                   {e.name}
-                </button>
+                </a>
               ))}
             </div>
           )}
@@ -218,13 +222,15 @@ export function ClusterDetailPane({ id, onClose, onChanged }: Props) {
                   </span>
                 ))}
                 {(d.marketFull.companies ?? []).map((c) => (
-                  <span key={c.id} className="fine">
-                    {c.name}
-                    {c.ticker ? <span className="ticker mono">{c.ticker}</span> : null}
-                  </span>
+                  <CompanyChip key={c.id} c={c} />
                 ))}
               </div>
-              {d.marketFull.why && <p className="why">{d.marketFull.why}</p>}
+              {d.marketFull.context && (
+                <p className="why">
+                  <span className="fine">Zusammenhang laut {d.marketFull.context.publisher}:</span> „{d.marketFull.context.text}“{' '}
+                  <Cite ids={[d.marketFull.context.postId]} index={numbering} onJump={jump} />
+                </p>
+              )}
               <div className="kurs">
                 <strong className="fine">Kurs:</strong>{' '}
                 {d.quotes.length ? (
@@ -246,20 +252,38 @@ export function ClusterDetailPane({ id, onClose, onChanged }: Props) {
                   <h5 className="sub-h">Aussagen</h5>
                   <ul className="statements compact">
                     {d.marketFull.statements!.map((s) => (
-                      <li key={`${s.entityId ?? s.name}-${s.postId}-${s.origin}`}>
-                        <div className="st-head">
-                          <strong className="st-name">{s.name}</strong>
-                          {s.role ? <span className="fine">{s.role}</span> : null}
-                          <span className="mono fine st-time">{fmtDateTime(s.at)}</span>
-                        </div>
-                        <OriginBadge origin={s.origin} viaX={s.viaX} />
+                      <li key={`${s.entityId ?? s.name}-${s.postId}-${s.origin}`} className={s.commentary ? 'is-commentary' : ''}>
                         {s.origin === 'own' && s.quote ? (
                           <blockquote className="st-quote">„{s.quote}“</blockquote>
                         ) : (
-                          <div className="fine">
-                            {s.title} · {s.publisher}
+                          <div className="st-claim">
+                            <span className="st-claim-kind">Kurzfassung laut {s.publisher}:</span> {s.claim || s.title}
                           </div>
                         )}
+                        <div className="st-head">
+                          {s.entityId ? (
+                            <a className="st-name" href={entityHref(s.entityId)}>
+                              {s.name}
+                            </a>
+                          ) : (
+                            <strong className="st-name">{s.name}</strong>
+                          )}
+                          {s.role ? <span className="fine">{s.role}</span> : null}
+                          {s.occasion ? <span className="fine">· {s.occasion}</span> : null}
+                          {s.commentary ? <span className="fine">· Einschätzung</span> : null}
+                        </div>
+                        <div className="fine">
+                          <span className="mono">
+                            {(s.dateKind ?? (s.origin === 'own' ? 'statement' : 'publication')) === 'statement' ? 'Aussage vom' : 'Bericht vom'} {fmtDateTime(s.at)}
+                          </span>{' '}
+                          · <OriginBadge origin={s.origin} viaX={s.viaX} />
+                          {s.url && (
+                            <>
+                              {' · '}
+                              <ExternalLink href={s.url}>{s.origin === 'own' ? 'Original' : s.publisher} ↗</ExternalLink>
+                            </>
+                          )}
+                        </div>
                         {(s.about?.length ?? 0) > 0 && <div className="fine">Spricht über: {s.about!.join(', ')}</div>}
                         <Cite ids={[s.postId]} index={numbering} onJump={jump} />
                       </li>
@@ -269,7 +293,17 @@ export function ClusterDetailPane({ id, onClose, onChanged }: Props) {
               )}
               {(d.marketFull.filings ?? []).map((f) => (
                 <div key={f.postId} className="fine">
-                  SEC-Pflichtmitteilung von {f.company}: {f.items.join('; ') || '8-K'} · <ExternalLink href={f.url}>EDGAR ↗</ExternalLink>
+                  SEC-Pflichtmitteilung von {f.company}: {f.items.join('; ') || '8-K'} ·{' '}
+                  {(f.docs ?? []).length ? (
+                    f.docs!.slice(0, 3).map((doc, i) => (
+                      <span key={doc.url}>
+                        {i > 0 && ' · '}
+                        <ExternalLink href={doc.url}>{doc.label} ↗</ExternalLink>
+                      </span>
+                    ))
+                  ) : (
+                    <ExternalLink href={f.url}>EDGAR-Index ↗</ExternalLink>
+                  )}
                 </div>
               ))}
               <p className="fine">Ereignistypen stammen aus Schlagzeilen bzw. SEC-Item-Nummern.</p>

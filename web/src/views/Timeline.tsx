@@ -3,9 +3,11 @@ import type { ClusterItem } from '../types';
 import { useApp } from '../App';
 import { useData, useRoute, setParam, fmtDay, fmtDateTime, fmtDate } from '../util';
 import { ClaimBadge, VerificationBadge, Empty, ExternalLink } from '../components/bits';
+import { entityHref } from '../components/EventCard';
 
 interface TL {
   items: ClusterItem[];
+  entity: { id: string; name: string; type: string; ticker: string | null } | null;
   events: { id: number; cluster_id: number; at: string; type: string; note: string; post_title: string | null; post_url: string | null }[];
   positionChanges: any[];
   positionChangesAvailable: boolean;
@@ -21,12 +23,17 @@ const EV: Record<string, string> = {
   created: 'Erstmeldung',
 };
 
+const MATERIAL_EVENTS = new Set(['release', 'new_info', 'correction', 'content_updated', 'dispute', 'removed']);
+
 export function TimelineView() {
   const route = useRoute();
   const { overview, openCluster, refreshKey } = useApp();
   const topic = route.params.get('topic') ?? '';
   const days = route.params.get('days') ?? '30';
-  const { data } = useData<TL>(`/api/timeline?days=${days}${topic ? `&topic=${topic}` : ''}`, [refreshKey]);
+  const entity = route.params.get('entity') ?? '';
+  const { data } = useData<TL>(`/api/timeline?days=${days}${topic ? `&topic=${topic}` : ''}${entity ? `&entity=${encodeURIComponent(entity)}` : ''}`, [refreshKey]);
+  const { data: ents } = useData<{ id: string; name: string; type: string; ticker: string | null; watched: boolean; mentionClusters: number }[]>('/api/entities');
+  const choices = useMemo(() => (ents ?? []).filter((e) => e.watched || e.mentionClusters > 0 || e.id === entity), [ents, entity]);
 
   const days_ = useMemo(() => {
     if (!data) return [];
@@ -35,7 +42,8 @@ export function TimelineView() {
     const groups = new Map<string, { item: ClusterItem; events: TL['events'] }[]>();
     for (const it of data.items) {
       const d = (it.eventDate ?? it.firstSeenAt).slice(0, 10);
-      groups.set(d, [...(groups.get(d) ?? []), { item: it, events: (evByCluster.get(it.id) ?? []).filter((e) => e.type !== 'created') }]);
+      // Only material steps: further reports without new facts are not part of the development.
+      groups.set(d, [...(groups.get(d) ?? []), { item: it, events: (evByCluster.get(it.id) ?? []).filter((e) => MATERIAL_EVENTS.has(e.type)) }]);
     }
     return [...groups.entries()].sort((a, b) => b[0].localeCompare(a[0]));
   }, [data]);
@@ -61,6 +69,33 @@ export function TimelineView() {
               </button>
             ))}
         </div>
+        <select aria-label="Unternehmen oder Person" value={entity} onChange={(e) => setParam('entity', e.target.value || undefined)}>
+          <option value="">Alle Unternehmen &amp; Personen</option>
+          <optgroup label="Unternehmen">
+            {choices
+              .filter((e) => e.type !== 'person')
+              .map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.name}
+                  {e.ticker ? ` (${e.ticker})` : ''}
+                </option>
+              ))}
+          </optgroup>
+          <optgroup label="Personen">
+            {choices
+              .filter((e) => e.type === 'person')
+              .map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.name}
+                </option>
+              ))}
+          </optgroup>
+        </select>
+        {data?.entity && (
+          <a className="fine" href={entityHref(data.entity.id)}>
+            {data.entity.type === 'person' ? 'Personenansicht' : 'Unternehmensansicht'} {data.entity.name} →
+          </a>
+        )}
         <select aria-label="Zeitraum" value={days} onChange={(e) => setParam('days', e.target.value)}>
           <option value="7">7 Tage</option>
           <option value="14">14 Tage</option>
@@ -118,6 +153,18 @@ export function TimelineView() {
                       {item.postCount > 1 ? ` · ${item.postCount} Quellen` : ''}
                     </span>
                   </button>
+                  {((item.market?.companies.length ?? 0) > 0 || item.entities.some((e) => e.watched)) && (
+                    <div className="tl-ents">
+                      {(item.market?.companies.length ? item.market.companies.map((c) => ({ id: c.id, name: c.name, ticker: c.ticker })) : item.entities.filter((e) => e.watched).map((e) => ({ id: e.id, name: e.name, ticker: null as string | null })))
+                        .slice(0, 4)
+                        .map((c) => (
+                          <a key={c.id} className="who" href={entityHref(c.id)}>
+                            {c.name}
+                            {c.ticker && <span className="ticker mono">{c.ticker}</span>}
+                          </a>
+                        ))}
+                    </div>
+                  )}
                   {events.length > 0 && (
                     <ul className="tl-events">
                       {events.slice(0, 6).map((e) => (

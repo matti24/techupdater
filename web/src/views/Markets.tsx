@@ -1,8 +1,8 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { MarketsResponse } from '../types';
 import { useApp } from '../App';
 import { useData, useRoute, setParam, fmtDateTime, fmtLong, relTime } from '../util';
-import { EventCard } from '../components/EventCard';
+import { EventCard, entityHref } from '../components/EventCard';
 import { useClusterList } from '../components/useClusterList';
 import { StatementList } from '../components/Statements';
 import { Empty, ExternalLink } from '../components/bits';
@@ -17,6 +17,7 @@ const KINDS: [string, string][] = [
   ['leadership', 'Führungswechsel'],
   ['investment', 'Investition'],
   ['funding', 'Finanzierung/Bewertung'],
+  ['rating', 'Rating/Bonität'],
   ['product', 'Produktentscheidung'],
   ['stock_move', 'Kursbewegung'],
   ['macro', 'Makro/Zinsen'],
@@ -40,7 +41,16 @@ export function MarketsView() {
   const { items, cursor, bookmark } = useClusterList(combined);
   const byId = new Map(items.map((i) => [i.id, i]));
   const refs = { events: useRef<HTMLElement>(null), statements: useRef<HTMLElement>(null), sec: useRef<HTMLElement>(null) };
-  const [showAllHighlights, setShowAllHighlights] = useState(false);
+
+
+  // Direct links like #/markets?tab=sec land at that section once the data is there.
+  const landed = useRef(false);
+  useEffect(() => {
+    if (!data || landed.current) return;
+    landed.current = true;
+    if (tab !== 'events') setTimeout(() => refs[tab]?.current?.scrollIntoView({ block: 'start' }), 60);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
 
   const go = (s: Section) => {
     setParam('tab', s === 'events' ? undefined : s);
@@ -59,51 +69,65 @@ export function MarketsView() {
           <div className="eyebrow">Hauptinfo</div>
           <h1>Börse &amp; Aussagen</h1>
         </div>
-        {st && (
-          <div className="mk-status" role="status">
-            <span className={`led ${st.problems.some((p) => p.connection === 'error') ? 'led-warn' : 'led-ok'}`} />
-            <span>
-              {st.running ? `Aktualisierung läuft (${st.phase})` : `Letzter erfolgreicher Abruf ${relTime(st.lastSuccessAt)}`} · {st.sourcesOk}/{st.sourcesTotal} Quellen ok
-            </span>
-            {st.problems
-              .filter((p) => p.connection === 'error')
-              .slice(0, 2)
-              .map((p) => (
-                <span key={p.id} className="mk-problem" title={p.message}>
-                  {p.name}: {p.message.split(' – ')[0]}
-                </span>
-              ))}
-            <span className="mk-flag">
-              X: {st.xConnected ? 'verbunden' : 'nicht verbunden'}
-              {!st.xConnected && (
-                <>
-                  {' '}
-                  (<a href="#/sources">einrichten</a>)
-                </>
-              )}
-            </span>
-            <span className="mk-flag">Kurse: {st.quotes.enabled ? st.quotes.provider : 'keine Kursdaten'}</span>
-          </div>
-        )}
+        <nav className="mk-jumps" aria-label="Springe zu">
+          {(
+            [
+              ['events', 'Ereignisse', data?.counts.events],
+              ['statements', 'Aussagen', data?.counts.statements],
+              ['sec', 'SEC', data?.counts.filings],
+            ] as [Section, string, number | undefined][]
+          ).map(([k, l, n]) => (
+            <button key={k} type="button" onClick={() => go(k)}>
+              {l} <span className="count mono">{n ?? '…'}</span>
+            </button>
+          ))}
+        </nav>
       </div>
 
-      <section className="mk-highlights" aria-label="Seit dem letzten Besuch">
+      <section className="mk-highlights" aria-label="Wesentliche Entwicklungen">
         <h2 className="sec-h">
-          {data?.firstVisit ? 'Wichtig in den letzten 48 Stunden' : `Seit deinem letzten Besuch (${fmtLong(data?.since ?? null)})`}
+          {data?.highlightsMode === 'recent'
+            ? 'Seit deinem letzten Besuch nichts Wesentliches – zuletzt wichtig (48 Std.)'
+            : data?.firstVisit
+              ? 'Wesentlich in den letzten 48 Stunden'
+              : `Wesentlich seit deinem letzten Besuch (${fmtLong(data?.since ?? null)})`}
+          <span className="fine sec-h-note"> · höchstens 5, nach Ereignistyp, Watchlist und Beleglage – nicht nach Artikelmenge</span>
         </h2>
         {!data && <div className="ecard skeleton-row" />}
-        {data && !highlights.length && <Empty title="Keine neuen oder wesentlich aktualisierten Ereignisse seit deinem letzten Besuch.">Ältere Ereignisse stehen unten in der Liste.</Empty>}
+        {data && !highlights.length && <Empty title="Keine wesentlichen Ereignisse in den letzten 48 Stunden.">Alle Ereignisse stehen unten in der Liste.</Empty>}
         <div className="mk-hgrid">
-          {(showAllHighlights ? highlights : highlights.slice(0, 4)).map((i) => (
+          {highlights.slice(0, 5).map((i) => (
             <EventCard key={i.id} item={i} selected={i.id === (openId ?? cursor)} onSelect={openCluster} onBookmark={bookmark} />
           ))}
         </div>
-        {highlights.length > 4 && !showAllHighlights && (
-          <button type="button" className="link-btn" onClick={() => setShowAllHighlights(true)}>
-            {highlights.length - 4} weitere neue Ereignisse
-          </button>
-        )}
       </section>
+
+      {st && (
+        <div className="mk-status" role="status">
+          <span className={`led ${st.problems.some((p) => p.connection === 'error') ? 'led-warn' : 'led-ok'}`} />
+          <span>
+            {st.running ? `Aktualisierung läuft (${st.phase})` : `Letzter erfolgreicher Abruf ${relTime(st.lastSuccessAt)}`} · {st.sourcesOk}/{st.sourcesTotal} Quellen ok
+          </span>
+          {st.problems
+            .filter((p) => p.connection === 'error')
+            .slice(0, 2)
+            .map((p) => (
+              <span key={p.id} className="mk-problem" title={p.message}>
+                {p.name}: {p.message.split(' – ')[0]}
+              </span>
+            ))}
+          <span className="mk-flag">
+            X: {st.xConnected ? 'verbunden' : 'nicht verbunden'}
+            {!st.xConnected && (
+              <>
+                {' '}
+                (<a href="#/sources">einrichten</a>)
+              </>
+            )}
+          </span>
+          <span className="mk-flag">Kurse: {st.quotes.enabled ? st.quotes.provider : 'keine Kursdaten'}</span>
+        </div>
+      )}
 
       <nav className="mk-tabs" aria-label="Bereiche">
         {(
@@ -169,7 +193,13 @@ export function MarketsView() {
               {(data?.filings ?? []).map((f) => (
                 <li key={f.id}>
                   <div className="st-head">
-                    <strong>{f.company}</strong>
+                    {f.entityId ? (
+                      <a className="st-name" href={entityHref(f.entityId)}>
+                        {f.company}
+                      </a>
+                    ) : (
+                      <strong>{f.company}</strong>
+                    )}
                     {f.ticker && <span className="ticker mono">{f.ticker}</span>}
                     <span className="mono fine st-time">{fmtDateTime(f.at)}</span>
                   </div>
@@ -177,7 +207,16 @@ export function MarketsView() {
                     {f.items.length ? f.items.map((it) => <li key={it.code}>Item {it.code}: {it.label}</li>) : <li>Pflichtmitteilung ohne Item-Angabe</li>}
                   </ul>
                   <div className="fine">
-                    <ExternalLink href={f.url}>Einreichung bei der SEC ↗</ExternalLink>
+                    {f.docs?.length ? (
+                      f.docs.slice(0, 3).map((d, i) => (
+                        <span key={d.url}>
+                          {i > 0 && ' · '}
+                          <ExternalLink href={d.url}>{d.label} ↗</ExternalLink>
+                        </span>
+                      ))
+                    ) : (
+                      <ExternalLink href={f.url}>Einreichung bei der SEC (Index) ↗</ExternalLink>
+                    )}
                     {f.clusterId ? (
                       <>
                         {' · '}

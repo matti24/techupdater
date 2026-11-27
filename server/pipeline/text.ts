@@ -152,7 +152,9 @@ const UNIT: Record<string, string> = { million: 'm', mio: 'm', mn: 'm', m: 'm', 
 export function numbersIn(text: string): string[] {
   const out = new Set<string>();
   const re = /([$€£])?\s?(\d+(?:[.,]\d+)?)\s?(%|percent|million|mio|mn|billion|bn|trillion|tn|thousand|tokens?|usd|gb|tb|ms|x\b|m\b|b\b|t\b|k\b)?/gi;
-  for (const m of normalizeDashes(text).matchAll(re)) {
+  // Index names ("S&P 500", "Nasdaq 100") are not facts of an event.
+  const cleaned = normalizeDashes(text).replace(/\b(S&P|Nasdaq|Russell|FTSE|DAX|Stoxx|Nikkei|Fortune|Global)[\s-]?\d{2,4}\b/gi, ' ');
+  for (const m of cleaned.matchAll(re)) {
     const cur = m[1] ?? '';
     const num = m[2].replace(',', '.');
     const unit = m[3] ? (UNIT[m[3].toLowerCase()] ?? m[3].toLowerCase()) : '';
@@ -172,7 +174,7 @@ export function phraseAround(text: string, token: string, before = 3, after = 4)
   if (m) {
     const unitAlt: Record<string, string> = { m: '(?:m|mn|mio|million)', b: '(?:b|bn|billion)', t: '(?:t|tn|trillion)', k: '(?:k|thousand)', '%': '(?:%|percent)' };
     const unit = m[3] ? (unitAlt[m[3].toLowerCase()] ?? m[3]) : '';
-    re = new RegExp(`${m[1] ? `\\${m[1]}\\s?` : ''}${m[2].replace('.', '[.,]')}${unit ? `\\s?${unit}\\b` : '(?![\\d])'}`, 'i');
+    re = new RegExp(`${m[1] ? `\\${m[1]}\\s?` : ''}${m[2].replace('.', '[.,]')}${unit ? `\\s?${unit}(?![a-z])` : '(?![\\d])'}`, 'i');
   } else {
     re = new RegExp(token.split('-').map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[- ]?'), 'i');
   }
