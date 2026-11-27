@@ -271,7 +271,7 @@ export interface Briefing {
   updates: ClusterItem[];
   disputed: ClusterItem[];
   mustRead: { clusterId: number; title: string; url: string; source: string; role: string; why: string }[];
-  market: { from: string; items: ClusterItem[]; statements: StatementGroup[] };
+  market: { from: string; items: ClusterItem[]; statements: StatementGroup[]; filings: MarketsResponse['filings'] };
   dataHealth: { failing: { id: string; name: string; connection: string; last_error: string | null; last_success_at: string | null }[]; stale: { id: string; name: string; last_success_at: string }[]; lastCycle: any; llm: boolean };
 }
 

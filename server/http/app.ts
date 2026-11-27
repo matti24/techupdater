@@ -298,6 +298,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const marketFrom = new Date(Math.min(Date.parse(since), Date.now() - 2 * DAY)).toISOString();
     const marketItems = marketEvents(db, marketFrom, since).slice(0, 8);
     const statements = statementList(db, marketFrom, true).slice(0, 12);
+    const filings = recentFilings(new Date(Date.now() - 7 * DAY).toISOString(), 5);
     return {
       since,
       firstVisit,
@@ -305,7 +306,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       updatedCount: updates.length,
       byVerification,
       byTopic: [...byTopic].map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n),
-      market: { from: marketFrom, items: marketItems, statements },
+      market: { from: marketFrom, items: marketItems, statements, filings },
       essentials,
       essentialsMode,
       top,
@@ -315,6 +316,19 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       dataHealth: { failing, stale, lastCycle: one(db, `SELECT * FROM jobs WHERE name='cycle'`) ?? null, llm: llmEnabled(cfg) },
     };
   });
+
+  function recentFilings(from: string, limit = 60) {
+    return all(
+      db,
+      `SELECT p.id, p.title, p.url, p.published_at, p.meta, p.cluster_id FROM posts p JOIN sources s ON s.id = p.source_id
+       WHERE s.kind = 'sec' AND p.status = 'active' AND p.published_at > ? ORDER BY p.published_at DESC LIMIT ?`,
+      from,
+      limit,
+    ).map((p) => {
+      const m = j<any>(p.meta, {});
+      return { id: p.id, clusterId: p.cluster_id, title: p.title, url: p.url, at: p.published_at, company: m.publisher, entityId: m.entityId ?? null, ticker: m.ticker ?? null, items: (m.filing?.items ?? []).map((i: string) => ({ code: i, label: SEC_ITEMS[i]?.label ?? '' })), kinds: m.marketKinds ?? [], docs: m.filing?.docs ?? [] };
+    });
+  }
 
   // ------------------------------------------------------------ feed
   app.get('/api/clusters', async (req) => {

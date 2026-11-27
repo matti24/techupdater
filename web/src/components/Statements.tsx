@@ -19,9 +19,46 @@ export function OriginBadge({ origin, viaX }: { origin: 'own' | 'reported'; viaX
 }
 
 /** One entry per remark: several reports about the same remark (same speaker, same quote or claim) are bundled. */
-export function StatementList({ items, empty, limit }: { items: StatementGroup[]; empty?: string; limit?: number }) {
+export function StatementList({ items, empty, limit, compact }: { items: StatementGroup[]; empty?: string; limit?: number; compact?: boolean }) {
   const { openCluster } = useApp();
   if (!items.length) return <div className="empty">{empty ?? 'Keine Aussagen im Zeitraum.'}</div>;
+  if (compact)
+    return (
+      <ul className="statements compact-list">
+        {items.slice(0, limit ?? items.length).map((s) => {
+          const own = s.origin === 'own';
+          const outlets = new Set(s.reports.map((r) => r.publisher)).size;
+          return (
+            <li key={s.key}>
+              <button type="button" className="st-claim-btn" onClick={() => openCluster(s.clusterId)} title={`Zum Ereignis: ${s.clusterTitle}`}>
+                {own && s.quote ? `„${s.quote}“` : s.claim}
+              </button>
+              <div className="st-head">
+                {s.entityId ? (
+                  <a className="st-name" href={entityHref(s.entityId)}>
+                    {s.name}
+                  </a>
+                ) : (
+                  <strong className="st-name">{s.name}</strong>
+                )}
+                {s.role && <span className="fine">{s.role}</span>}
+              </div>
+              <div className="fine st-meta">
+                <span>
+                  {s.dateKind === 'statement' ? 'Aussage' : 'Bericht'} {fmtDateTime(s.firstAt)}
+                </span>
+                <span className={own ? 'st-ev-own' : 'st-ev-reported'}>{own ? 'Original' : `Medienwiedergabe · ${outlets} ${outlets === 1 ? 'Medium' : 'Medien'}`}</span>
+                {s.best?.url && (
+                  <ExternalLink href={s.best.url} className="best-ev">
+                    Beleg ↗
+                  </ExternalLink>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    );
   return (
     <ul className="statements">
       {items.slice(0, limit ?? items.length).map((s) => {

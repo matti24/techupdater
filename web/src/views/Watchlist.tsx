@@ -96,12 +96,10 @@ export function WatchlistView() {
       <table className="table">
         <thead>
           <tr>
-            <th>Name</th>
-            <th>Rolle &amp; Themen</th>
+            <th>Name &amp; Rolle</th>
             <th>Letztes wichtiges Ereignis</th>
             <th>Letzte belegte Aussage</th>
-            <th>Belegte Kanäle</th>
-            <th className="num">Erwähnt</th>
+            <th className="num">Meldungen</th>
             <th />
           </tr>
         </thead>
@@ -117,11 +115,37 @@ export function WatchlistView() {
                     {e.ticker}
                   </a>
                 )}
-                <div className="fine">{e.type === 'person' ? 'Person' : e.type === 'org' ? 'Unternehmen' : 'Projekt'}</div>
-              </td>
-              <td>
-                {e.role}
+                <div className="wl-role">{e.role || (e.type === 'person' ? 'Person' : 'Unternehmen')}</div>
                 <div className="fine">{e.topics.map(topicName).join(', ')}</div>
+                <details className="wl-channels">
+                  <summary className="fine">Kanäle &amp; Identitätsbelege</summary>
+                  <div className="channels">
+                {e.homepage && <ExternalLink href={e.homepage}>Website</ExternalLink>}
+                {e.github && <ExternalLink href={`https://github.com/${e.github}`}>GitHub</ExternalLink>}
+                {e.channels.map((c) => (
+                  <span key={c.id} className="fine">
+                    Feed: {c.name}
+                  </span>
+                ))}
+                {e.x_handle && (
+                  <span className={`x-status xs-${e.x_status}`} title={X_STATUS[e.x_status]}>
+                    @{e.x_handle} · {X_STATUS[e.x_status] ?? e.x_status}
+                  </span>
+                )}
+                {e.verification.length > 0 && (
+                  <details className="verif-details">
+                    <summary className="fine">Identitätsbelege ({e.verification.length})</summary>
+                    <ul>
+                      {e.verification.map((v, i) => (
+                        <li key={i} className="fine">
+                          {v.method}: {v.url ? <ExternalLink href={v.url}>{v.url}</ExternalLink> : null} {v.result ? `– ${v.result}` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                  </div>
+                </details>
               </td>
               <td className="wl-last">
                 {e.lastEvent ? (
@@ -159,39 +183,13 @@ export function WatchlistView() {
                   <span className="fine">{e.type === 'person' ? '– keine im Datenbestand' : '–'}</span>
                 )}
               </td>
-              <td className="channels">
-                {e.homepage && <ExternalLink href={e.homepage}>Website</ExternalLink>}
-                {e.github && <ExternalLink href={`https://github.com/${e.github}`}>GitHub</ExternalLink>}
-                {e.channels.map((c) => (
-                  <span key={c.id} className="fine">
-                    Feed: {c.name}
-                  </span>
-                ))}
-                {e.x_handle && (
-                  <span className={`x-status xs-${e.x_status}`} title={X_STATUS[e.x_status]}>
-                    @{e.x_handle} · {X_STATUS[e.x_status] ?? e.x_status}
-                  </span>
-                )}
-                {e.verification.length > 0 && (
-                  <details className="verif-details">
-                    <summary className="fine">Identitätsbelege ({e.verification.length})</summary>
-                    <ul>
-                      {e.verification.map((v, i) => (
-                        <li key={i} className="fine">
-                          {v.method}: {v.url ? <ExternalLink href={v.url}>{v.url}</ExternalLink> : null} {v.result ? `– ${v.result}` : ''}
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                )}
-              </td>
               <td className="num mono">
                 {e.mentionClusters}
                 <div className="fine">{e.lastMention ? relTime(e.lastMention) : ''}</div>
                 {e.authoredPosts > 0 && <div className="fine">{e.authoredPosts} eigene</div>}
               </td>
               <td>
-                <button type="button" className="btn-small" onClick={() => toggle(e.id, false)}>
+                <button type="button" className="btn-small" onClick={() => toggle(e.id, false)} aria-label={`${e.name} von der Watchlist entfernen`}>
                   Entfernen
                 </button>
               </td>

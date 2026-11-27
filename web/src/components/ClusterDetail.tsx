@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ClusterDetail as Detail, PostView, SummaryFull } from '../types';
 import { api } from '../api';
-import { ClaimBadge, VerificationBadge, NoveltyBadge, ReasonList, Cite, ExternalLink, ROLE_LABEL, TierBadge, CLAIM_LABEL, VERIFICATION } from './bits';
+import { ClaimBadge, NoveltyBadge, ReasonList, Cite, ExternalLink, ROLE_LABEL, CLAIM_LABEL, VERIFICATION } from './bits';
 import { OriginBadge } from './Statements';
 import { QuoteLine, evidenceTone, entityHref, CompanyChip } from './EventCard';
 import { setParam } from '../util';
@@ -110,6 +110,8 @@ export function ClusterDetailPane({ id, onClose, onChanged }: Props) {
 
   const s = d.summaryFull;
   const g = groupPosts(d.posts, d.primaryUrl);
+  const latest = d.market?.latestUpdate && d.market.latestUpdate.text !== d.title ? d.market.latestUpdate : null;
+  const topSt = d.market?.topStatement ?? null;
   const toggleBookmark = async () => {
     await api.post(`/api/clusters/${d.id}/bookmark`, { on: !d.bookmarked });
     setD({ ...d, bookmarked: !d.bookmarked });
@@ -148,179 +150,224 @@ export function ClusterDetailPane({ id, onClose, onChanged }: Props) {
 
       <div className="detail-scroll" ref={scrollRef}>
         <div className="detail-pad">
-          <div className="detail-badges">
-            <ClaimBadge claim={d.claimType} />
-            {d.evidence ? (
-              <span className={`ev-label ${evidenceTone(d.evidence.level)}`} title={d.evidence.detail}>
-                {d.evidence.label}
+          <div className="d-kicker">
+            {(d.market?.labels ?? []).slice(0, 3).map((l) => (
+              <span key={l} className="kicker">
+                {l}
               </span>
-            ) : (
-              <VerificationBadge v={d.verification} />
-            )}
-            <TierBadge tier={d.relevance.tier} />
+            ))}
+            {!(d.market?.labels ?? []).length && <span className="kicker">{CLAIM_LABEL[d.claimType]}</span>}
+            {d.isNew && <span className="flag flag-new">Neu</span>}
+            {d.updatedSince && <span className="flag flag-upd">Neue Fakten</span>}
           </div>
           <h2 className="detail-title">{d.title}</h2>
-          <dl className="dates mono">
-            <div>
-              <dt>Ereignis</dt>
-              <dd>{d.eventDate ? fmtDate(d.eventDate) : 'nicht angegeben'}</dd>
-            </div>
-            <div>
-              <dt>Erstmals erfasst</dt>
-              <dd>{fmtDateTime(d.firstSeenAt)}</dd>
-            </div>
-            <div>
-              <dt>Letzter neuer Sachverhalt</dt>
-              <dd title={fmtDateTime(d.lastMaterialAt)}>{relTime(d.lastMaterialAt)}</dd>
-            </div>
-            <div>
-              <dt>Letzte Quelle</dt>
-              <dd title={fmtDateTime(d.lastUpdatedAt)}>{relTime(d.lastUpdatedAt)}</dd>
-            </div>
-            <div>
-              <dt>Quellen</dt>
-              <dd>
-                {g.original.length + g.reports.length} Berichte · {g.reactions.length} Reaktionen
-              </dd>
-            </div>
-          </dl>
-          {d.entities.length > 0 && (
-            <div className="entity-line">
-              {d.entities.map((e) => (
-                <a key={e.id} className={`entity-chip ${e.watched ? 'watched' : ''}`} href={entityHref(e.id)} title={e.type === 'person' ? 'Personenansicht: Aussagen und Ereignisse' : 'Unternehmensansicht: Ereignisse, Aussagen, Primärquellen'}>
-                  {e.type === 'person' ? '👤 ' : ''}
-                  {e.name}
-                </a>
-              ))}
-            </div>
-          )}
-
-          {d.evidenceFull?.label && (
-            <section className={`block evidence-block ${evidenceTone(d.evidenceFull.level)}`}>
-              <h4 className="block-h">Beleglage</h4>
-              <div className="ev-main">{d.evidenceFull.label}</div>
-              {d.evidenceFull.detail && <div className="fine">{d.evidenceFull.detail}</div>}
-              {(d.evidenceFull.primary?.length ?? 0) > 0 && (
-                <ul className="primary-list">
-                  {d.evidenceFull.primary!.map((p) => (
-                    <li key={p.postId}>
-                      <ExternalLink href={p.url}>{p.label} ↗</ExternalLink> <Cite ids={[p.postId]} index={numbering} onJump={jump} />
-                    </li>
+          <div className="d-meta">
+            {(d.market?.companies ?? []).length > 0
+              ? d.market!.companies.map((c) => <CompanyChip key={c.id} c={c} />)
+              : d.entities
+                  .filter((e) => e.watched)
+                  .slice(0, 4)
+                  .map((e) => (
+                    <a key={e.id} className="who" href={entityHref(e.id)}>
+                      {e.name}
+                    </a>
                   ))}
-                </ul>
-              )}
-            </section>
-          )}
+            <span title={`Letzter neuer Sachverhalt ${fmtDateTime(d.lastMaterialAt)} · letzte Quelle ${fmtDateTime(d.lastUpdatedAt)}`}>Stand {relTime(d.lastMaterialAt)}</span>
+            <span>
+              {g.original.length + g.reports.length} {g.original.length + g.reports.length === 1 ? 'Quelle' : 'Quellen'}
+            </span>
+          </div>
 
-          {d.marketFull && (d.marketFull.kinds?.length || d.marketFull.statements?.length || d.marketFull.filings?.length) ? (
-            <section className="block market-block">
-              <h4 className="block-h">Börsenbezug</h4>
-              <div className="mkt">
-                {(d.marketFull.labels ?? []).map((l) => (
-                  <span key={l} className="mkt-kind">
-                    {l}
-                  </span>
-                ))}
-                {(d.marketFull.companies ?? []).map((c) => (
-                  <CompanyChip key={c.id} c={c} />
-                ))}
+          <section className="keybox" aria-label="Das Wichtigste">
+            {latest && (
+              <div className="kb-row">
+                <div className="kb-h">{latest.kind === 'correction' ? 'Korrektur' : 'Neuester Stand'}</div>
+                <div className="kb-b">
+                  {latest.text}{' '}
+                  <span className="fine">
+                    – {latest.publisher}, {fmtDateTime(latest.at)}
+                  </span>{' '}
+                  {numbering.has(latest.postId) && <Cite ids={[latest.postId]} index={numbering} onJump={jump} />}
+                </div>
               </div>
-              {d.marketFull.context && (
-                <p className="why">
-                  <span className="fine">Zusammenhang laut {d.marketFull.context.publisher}:</span> „{d.marketFull.context.text}“{' '}
-                  <Cite ids={[d.marketFull.context.postId]} index={numbering} onJump={jump} />
-                </p>
-              )}
-              <div className="kurs">
-                <strong className="fine">Kurs:</strong>{' '}
-                {d.quotes.length ? (
-                  d.quotes.map((q) => <QuoteLine key={q.ticker} q={q} />)
+            )}
+            {d.market?.context && (
+              <div className="kb-row">
+                <div className="kb-h">Darum wichtig</div>
+                <div className="kb-b">
+                  „{d.market.context.text}“ <span className="fine">– {d.market.context.publisher}</span>{' '}
+                  {numbering.has(d.market.context.postId) && <Cite ids={[d.market.context.postId]} index={numbering} onJump={jump} />}
+                </div>
+              </div>
+            )}
+            {topSt && (
+              <div className="kb-row">
+                <div className="kb-h">Aussage</div>
+                <div className="kb-b">
+                  <div className="stmt-claim">{topSt.origin === 'own' ? `„${topSt.claim}“` : topSt.claim}</div>
+                  <div className="fine">
+                    {topSt.name}
+                    {topSt.role ? `, ${topSt.role}` : ''}
+                    {topSt.occasion ? ` · ${topSt.occasion}` : ''} · {topSt.dateKind === 'statement' ? 'Aussage vom' : 'Bericht vom'} {fmtDateTime(topSt.at)} ·{' '}
+                    {topSt.origin === 'own' ? 'Originalzitat' : `Kurzfassung laut ${topSt.publisher}, Original nicht geprüft`}
+                    {topSt.url && (
+                      <>
+                        {' · '}
+                        <ExternalLink href={topSt.url}>Fundstelle ↗</ExternalLink>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+            <div className="kb-row kb-evidence">
+              <div className="kb-h">Bester Beleg</div>
+              <div className="kb-b">
+                {d.bestEvidence ? (
+                  <ExternalLink href={d.bestEvidence.url} className="ev-button">
+                    {d.bestEvidence.label} ↗
+                  </ExternalLink>
                 ) : (
-                  <span className="fine">{d.quotesEnabled ? 'Keine aktuellen Kursdaten für diese Ticker.' : 'Keine Kursdaten angebunden – es wird kein Kurs angezeigt.'}</span>
+                  <span className="fine">Kein direkt verlinkbarer Beleg.</span>
+                )}
+                {(d.evidenceFull?.primary?.length ?? 0) > 1 && (
+                  <span className="ev-more">
+                    {d.evidenceFull!.primary!.slice(1, 4).map((p) => (
+                      <ExternalLink key={p.url} href={p.url}>
+                        {p.label} ↗
+                      </ExternalLink>
+                    ))}
+                  </span>
+                )}
+                {d.evidenceFull?.label && (
+                  <div className={`ev-line ${evidenceTone(d.evidenceFull.level)}`}>
+                    <strong>{d.evidenceFull.label}</strong>
+                    {d.evidenceFull.detail && <span className="fine"> · {d.evidenceFull.detail}</span>}
+                  </div>
                 )}
               </div>
-              {(d.marketFull.reportedMoves ?? []).map((m) => (
-                <div key={m.postId} className="fine">
-                  Kursbewegung laut {m.publisher} ({fmtDateTime(m.at)}): „{m.text}“ <Cite ids={[m.postId]} index={numbering} onJump={jump} />
-                </div>
-              ))}
-              {((d.marketFull.reportedMoves ?? []).length > 0 || d.quotes.length > 0) && (
-                <p className="fine">Zeitliche Nähe zwischen Meldung und Kursbewegung belegt keinen ursächlichen Zusammenhang.</p>
-              )}
-              {(d.marketFull.statements ?? []).length > 0 && (
-                <>
-                  <h5 className="sub-h">Aussagen</h5>
-                  <ul className="statements compact">
-                    {d.marketFull.statements!.map((s) => (
-                      <li key={`${s.entityId ?? s.name}-${s.postId}-${s.origin}`} className={s.commentary ? 'is-commentary' : ''}>
-                        {s.origin === 'own' && s.quote ? (
-                          <blockquote className="st-quote">„{s.quote}“</blockquote>
-                        ) : (
-                          <div className="st-claim">
-                            <span className="st-claim-kind">Kurzfassung laut {s.publisher}:</span> {s.claim || s.title}
-                          </div>
-                        )}
-                        <div className="st-head">
-                          {s.entityId ? (
-                            <a className="st-name" href={entityHref(s.entityId)}>
-                              {s.name}
-                            </a>
-                          ) : (
-                            <strong className="st-name">{s.name}</strong>
-                          )}
-                          {s.role ? <span className="fine">{s.role}</span> : null}
-                          {s.occasion ? <span className="fine">· {s.occasion}</span> : null}
-                          {s.commentary ? <span className="fine">· Einschätzung</span> : null}
-                        </div>
-                        <div className="fine">
-                          <span className="mono">
-                            {(s.dateKind ?? (s.origin === 'own' ? 'statement' : 'publication')) === 'statement' ? 'Aussage vom' : 'Bericht vom'} {fmtDateTime(s.at)}
-                          </span>{' '}
-                          · <OriginBadge origin={s.origin} viaX={s.viaX} />
-                          {s.url && (
-                            <>
-                              {' · '}
-                              <ExternalLink href={s.url}>{s.origin === 'own' ? 'Original' : s.publisher} ↗</ExternalLink>
-                            </>
-                          )}
-                        </div>
-                        {(s.about?.length ?? 0) > 0 && <div className="fine">Spricht über: {s.about!.join(', ')}</div>}
-                        <Cite ids={[s.postId]} index={numbering} onJump={jump} />
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              )}
-              {(d.marketFull.filings ?? []).map((f) => (
-                <div key={f.postId} className="fine">
-                  SEC-Pflichtmitteilung von {f.company}: {f.items.join('; ') || '8-K'} ·{' '}
-                  {(f.docs ?? []).length ? (
-                    f.docs!.slice(0, 3).map((doc, i) => (
-                      <span key={doc.url}>
-                        {i > 0 && ' · '}
-                        <ExternalLink href={doc.url}>{doc.label} ↗</ExternalLink>
-                      </span>
-                    ))
-                  ) : (
-                    <ExternalLink href={f.url}>EDGAR-Index ↗</ExternalLink>
-                  )}
-                </div>
-              ))}
-              <p className="fine">Ereignistypen stammen aus Schlagzeilen bzw. SEC-Item-Nummern.</p>
-            </section>
-          ) : null}
-          {s && <SummaryBlock s={s} title={d.title} numbering={numbering} jump={jump} hasReactions={g.reactions.length > 0 || g.reports.length > 0} />}
-
-          <section className="block">
-            <h4 className="block-h">Warum ist das relevant?</h4>
-            <ReasonList reasons={d.relevance.reasons} />
-            <p className="fine">
-              Einordnung „{CLAIM_LABEL[d.claimType]}“ und „{VERIFICATION[d.verification].label}“: {VERIFICATION[d.verification].hint}
-            </p>
+            </div>
           </section>
 
-          <section className="block">
-            <h4 className="block-h">Quellen &amp; Belege</h4>
+          {d.marketFull && (d.marketFull.kinds?.length || d.marketFull.filings?.length || d.quotes.length) ? (
+            <section className="d-sec-open market-block" aria-label="Börsenbezug">
+              <h3 className="d-h">Börse</h3>
+              <dl className="mkt-dl">
+                {(d.market?.tickers?.length ?? 0) > 0 && (
+                  <div>
+                    <dt>Möglicher Bezug</dt>
+                    <dd>
+                      {d.market!.tickers.map((t) => (
+                        <a key={t} className="ticker mono" href={entityHref(t)}>
+                          {t}
+                        </a>
+                      ))}
+                      <span className="fine"> · betroffene börsennotierte Unternehmen, keine Kursaussage</span>
+                    </dd>
+                  </div>
+                )}
+                <div>
+                  <dt>Beobachteter Kurs</dt>
+                  <dd>
+                    {d.quotes.length ? d.quotes.map((q) => <QuoteLine key={q.ticker} q={q} />) : <span className="fine">{d.quotesEnabled ? 'Keine aktuellen Kursdaten für diese Ticker.' : 'Keine Kursdaten angebunden.'}</span>}
+                  </dd>
+                </div>
+                {(d.marketFull.reportedMoves ?? []).length > 0 && (
+                  <div>
+                    <dt>Kurs laut Medien</dt>
+                    <dd>
+                      {d.marketFull.reportedMoves!.map((m) => (
+                        <div key={m.postId}>
+                          „{m.text}“ <span className="fine">– {m.publisher}, {fmtDateTime(m.at)}</span> <Cite ids={[m.postId]} index={numbering} onJump={jump} />
+                        </div>
+                      ))}
+                    </dd>
+                  </div>
+                )}
+                {(d.marketFull.filings ?? []).length > 0 && (
+                  <div>
+                    <dt>SEC</dt>
+                    <dd>
+                      {d.marketFull.filings!.map((f) => (
+                        <div key={f.postId}>
+                          {f.company}: {f.items.join('; ') || '8-K'} ·{' '}
+                          {(f.docs ?? []).length ? (
+                            f.docs!.slice(0, 3).map((doc, i) => (
+                              <span key={doc.url}>
+                                {i > 0 && ' · '}
+                                <ExternalLink href={doc.url}>{doc.label} ↗</ExternalLink>
+                              </span>
+                            ))
+                          ) : (
+                            <ExternalLink href={f.url}>EDGAR-Index ↗</ExternalLink>
+                          )}
+                        </div>
+                      ))}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+              {((d.marketFull.reportedMoves ?? []).length > 0 || d.quotes.length > 0) && <p className="fine">Zeitliche Nähe zwischen Meldung und Kursbewegung belegt keinen ursächlichen Zusammenhang.</p>}
+            </section>
+          ) : null}
+
+          {(d.marketFull?.statements ?? []).length > 0 && (
+            <details className="d-sec" open={(d.marketFull.statements ?? []).length <= 3}>
+              <summary>
+                Aussagen <span className="count">{d.marketFull.statements!.length}</span>
+              </summary>
+              <ul className="statements compact">
+                {d.marketFull.statements!.map((st) => (
+                  <li key={`${st.entityId ?? st.name}-${st.postId}-${st.origin}`} className={st.commentary ? 'is-commentary' : ''}>
+                    {st.origin === 'own' && st.quote ? (
+                      <blockquote className="st-quote">„{st.quote}“</blockquote>
+                    ) : (
+                      <div className="st-claim">
+                        <span className="st-claim-kind">Kurzfassung laut {st.publisher}:</span> {st.claim || st.title}
+                      </div>
+                    )}
+                    <div className="st-head">
+                      {st.entityId ? (
+                        <a className="st-name" href={entityHref(st.entityId)}>
+                          {st.name}
+                        </a>
+                      ) : (
+                        <strong className="st-name">{st.name}</strong>
+                      )}
+                      {st.role ? <span className="fine">{st.role}</span> : null}
+                      {st.occasion ? <span className="fine">· {st.occasion}</span> : null}
+                      {st.commentary ? <span className="fine">· Einschätzung</span> : null}
+                    </div>
+                    <div className="fine">
+                      <span className="mono">
+                        {(st.dateKind ?? (st.origin === 'own' ? 'statement' : 'publication')) === 'statement' ? 'Aussage vom' : 'Bericht vom'} {fmtDateTime(st.at)}
+                      </span>{' '}
+                      · <OriginBadge origin={st.origin} viaX={st.viaX} />
+                      {st.url && (
+                        <>
+                          {' · '}
+                          <ExternalLink href={st.url}>{st.origin === 'own' ? 'Original' : st.publisher} ↗</ExternalLink>
+                        </>
+                      )}{' '}
+                      <Cite ids={[st.postId]} index={numbering} onJump={jump} />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+
+          {s && (
+            <details className="d-sec" open={s.method === 'llm'}>
+              <summary>{s.method === 'llm' ? 'KI-Zusammenfassung, Einordnung & Positionen' : 'Quellenauszug & Einordnung'}</summary>
+              <SummaryBlock s={s} title={d.title} numbering={numbering} jump={jump} hasReactions={g.reactions.length > 0 || g.reports.length > 0} />
+            </details>
+          )}
+
+          <details className="d-sec" open>
+            <summary>
+              Alle Quellen <span className="count">{g.original.length + g.reports.length + g.reactions.length}</span>
+            </summary>
             <SourceGroup title="Ursprüngliche Veröffentlichung" posts={g.original} numbering={numbering} highlight={highlight} open />
             {d.docs.length > 0 && (
               <details className="src-group" open>
@@ -341,10 +388,38 @@ export function ClusterDetailPane({ id, onClose, onChanged }: Props) {
             <SourceGroup title="Weitere Berichte & Analysen" posts={g.reports} numbering={numbering} highlight={highlight} open={g.reports.length <= 4} />
             <SourceGroup title="Reaktionen & Diskussion" posts={g.reactions} numbering={numbering} highlight={highlight} open={g.reactions.length > 0 && g.reactions.length <= 3} />
             {g.removed.length > 0 && <p className="fine">{g.removed.length} Beitrag/Beiträge wurden von der Quelle oder auf Wunsch gelöscht; Inhalte sind entfernt.</p>}
-          </section>
+          </details>
 
-          <section className="block">
-            <h4 className="block-h">Verlauf</h4>
+          <details className="d-sec">
+            <summary>Warum diese Gewichtung?</summary>
+            <ReasonList reasons={d.relevance.reasons} />
+            <p className="fine">
+              Einordnung „{CLAIM_LABEL[d.claimType]}“ und „{VERIFICATION[d.verification].label}“: {VERIFICATION[d.verification].hint}
+            </p>
+          </details>
+
+          <details className="d-sec">
+            <summary>
+              Verlauf &amp; Daten <span className="count">{d.events.length}</span>
+            </summary>
+            <dl className="dates mono">
+              <div>
+                <dt>Ereignis</dt>
+                <dd>{d.eventDate ? fmtDate(d.eventDate) : 'nicht angegeben'}</dd>
+              </div>
+              <div>
+                <dt>Erstmals erfasst</dt>
+                <dd>{fmtDateTime(d.firstSeenAt)}</dd>
+              </div>
+              <div>
+                <dt>Letzter neuer Sachverhalt</dt>
+                <dd>{fmtDateTime(d.lastMaterialAt)}</dd>
+              </div>
+              <div>
+                <dt>Letzte Quelle</dt>
+                <dd>{fmtDateTime(d.lastUpdatedAt)}</dd>
+              </div>
+            </dl>
             <ol className="events">
               {d.events.map((e) => (
                 <li key={e.id} className={`ev ev-${e.type}`}>
@@ -373,7 +448,7 @@ export function ClusterDetailPane({ id, onClose, onChanged }: Props) {
                 ))}
               </details>
             )}
-          </section>
+          </details>
         </div>
       </div>
     </div>

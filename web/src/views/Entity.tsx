@@ -92,9 +92,23 @@ export function EntityView({ id }: { id: string | undefined }) {
         </div>
       </div>
 
+      <nav className="seg-tabs" aria-label="Bereiche">
+        {(
+          [
+            ['ent-events', 'Ereignisse', data.events.length],
+            ['ent-statements', 'Aussagen', data.statements.length],
+            ['ent-primary', isOrg ? 'Primärquellen & SEC' : 'Eigene Kanäle', filings.length + official.length],
+          ] as [string, string, number][]
+        ).map(([id, l, n]) => (
+          <button key={id} type="button" onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+            {l} <span className="count mono">{n}</span>
+          </button>
+        ))}
+      </nav>
+
       <div className="ent-grid">
-        <section className="brief-sec" aria-label="Jüngste wesentliche Ereignisse">
-          <h2>Jüngste wesentliche Ereignisse</h2>
+        <section id="ent-events" className="ent-sec" aria-label="Jüngste wesentliche Ereignisse">
+          <h2 className="sec-h">Jüngste wesentliche Ereignisse</h2>
           <p className="sub">{isOrg ? `${e.name} in der Schlagzeile` : `${e.name} als Sprecher oder Hauptperson`} · sortiert nach letztem neuen Sachverhalt.</p>
           {!data.events.length && <Empty title={`Keine wesentlichen Ereignisse in ${data.days} Tagen.`} />}
           <div className="list">
@@ -117,11 +131,11 @@ export function EntityView({ id }: { id: string | undefined }) {
         </section>
 
         <aside className="ent-aside">
-          <section className="mk-sec" aria-label="Aussagen">
-            <h2 className="sec-h">{isOrg ? 'Aussagen von Personen des Unternehmens und zu seinen Ereignissen' : 'Aussagen'}</h2>
-            <StatementList items={data.statements} limit={10} empty={isOrg ? 'Keine Aussagen zugeordneter Personen im Zeitraum.' : 'Keine Aussagen im Zeitraum.'} />
+          <section id="ent-statements" className="rail-sec" aria-label="Aussagen">
+            <h2 className="sec-h">{isOrg ? 'Aussagen von Personen des Unternehmens' : 'Aussagen'}</h2>
+            <StatementList compact items={data.statements} limit={10} empty={isOrg ? 'Keine Aussagen zugeordneter Personen im Zeitraum.' : 'Keine Aussagen im Zeitraum.'} />
           </section>
-          <section className="mk-sec" aria-label="Primärquellen">
+          <section id="ent-primary" className="rail-sec" aria-label="Primärquellen">
             <h2 className="sec-h">Primärquellen</h2>
             {!filings.length && !official.length && (
               <div className="empty">

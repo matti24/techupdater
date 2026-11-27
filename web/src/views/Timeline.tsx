@@ -2,8 +2,8 @@ import { useMemo } from 'react';
 import type { ClusterItem } from '../types';
 import { useApp } from '../App';
 import { useData, useRoute, setParam, fmtDay, fmtDateTime, fmtDate } from '../util';
-import { ClaimBadge, VerificationBadge, Empty, ExternalLink } from '../components/bits';
-import { entityHref } from '../components/EventCard';
+import { Empty, ExternalLink } from '../components/bits';
+import { entityHref, EvidenceTag } from '../components/EventCard';
 
 interface TL {
   items: ClusterItem[];
@@ -104,13 +104,14 @@ export function TimelineView() {
         </select>
       </div>
 
+      {!data?.positionChangesAvailable ? (
+        <p className="fine tl-note">
+          Veränderte Positionen: nicht ausgewiesen – dafür sind vergleichbare frühere und aktuelle Aussagen derselben verifizierten Person und eine KI-Prüfung des Kontexts nötig; derzeit ist keine KI konfiguriert.
+        </p>
+      ) : (
       <section className="pos-changes">
         <h2>Veränderte Positionen</h2>
-        {!data?.positionChangesAvailable ? (
-          <p className="fine">
-            Wird nur ausgewiesen, wenn vergleichbare frühere und aktuelle Aussagen derselben verifizierten Person vorliegen und eine KI den Kontext geprüft hat. Derzeit ist keine KI konfiguriert – es werden daher keine Positionswechsel behauptet.
-          </p>
-        ) : !data.positionChanges.length ? (
+        {!data.positionChanges.length ? (
           <p className="fine">Keine belegten Positionswechsel im Datenbestand. Es werden nur vergleichbare Aussagen derselben verifizierten Person gegenübergestellt.</p>
         ) : (
           data.positionChanges.map((c) => (
@@ -133,6 +134,7 @@ export function TimelineView() {
           ))
         )}
       </section>
+      )}
 
       {data && !days_.length && <Empty title="Keine Meldungen im gewählten Zeitraum" />}
       <ol className="tl">
@@ -144,8 +146,10 @@ export function TimelineView() {
                 <li key={item.id} className="tl-item">
                   <button type="button" className="tl-main" onClick={() => openCluster(item.id)}>
                     <span className="tl-badges">
-                      <ClaimBadge claim={item.claimType} compact />
-                      <VerificationBadge v={item.verification} />
+                      <span className="kicker">{item.market?.labels?.length ? item.market.labels.slice(0, 2).join(' · ') : item.claimLabel}</span>
+                      {events.some((e) => e.type === 'correction') && <span className="flag flag-corr">Korrektur</span>}
+                      {events.some((e) => e.type === 'new_info' || e.type === 'release') && <span className="flag flag-upd">Neue Fakten</span>}
+                      <EvidenceTag item={item} />
                     </span>
                     <span className="tl-title">{item.title}</span>
                     <span className="fine">

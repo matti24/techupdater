@@ -7,6 +7,7 @@ import { EventCard } from '../components/EventCard';
 import { useClusterList } from '../components/useClusterList';
 import { Empty, ExternalLink, ROLE_LABEL } from '../components/bits';
 import { StatementList } from '../components/Statements';
+import { PageHead, FilingList } from '../components/Layout';
 
 export function BriefingView() {
   const { openCluster, openId, refreshKey, overview } = useApp();
@@ -23,9 +24,10 @@ export function BriefingView() {
   if (error) return <div className="view"><div className="error-box">Briefing konnte nicht geladen werden: {error}</div></div>;
   if (!data)
     return (
-      <div className="view">
+      <div className="view" aria-busy="true">
         <div className="skeleton" style={{ width: 280, height: 28 }} />
-        {Array.from({ length: 5 }).map((_, i) => (
+        <div className="ecard skeleton-row" style={{ height: 180 }} />
+        {Array.from({ length: 4 }).map((_, i) => (
           <div key={i} className="row skeleton-row" />
         ))}
       </div>
@@ -33,91 +35,103 @@ export function BriefingView() {
 
   const v = data.byVerification;
   const health = data.dataHealth;
+  const essentials = pick(data.essentials);
+  const [lead, ...rest] = essentials;
   const essentialIds = new Set(data.essentials.map((i) => i.id));
   const marketRest = pick(data.market.items).filter((i) => !essentialIds.has(i.id));
+  const sel = (id: number) => id === (openId ?? cursor);
 
   return (
     <div className="view briefing">
-      <div className="view-head brief-head">
-        <div>
-          <div className="eyebrow">Ihr Tech-Briefing</div>
-          <h1>{data.firstVisit ? 'Die letzten 48 Stunden' : `Seit ${fmtLong(data.since)}`}</h1>
-        </div>
-        <nav className="brief-jumps" aria-label="Einstiege">
-          <a href="#/markets">Ereignisse</a>
-          <a href="#/markets?tab=statements">Aussagen</a>
-          <a href="#/markets?tab=sec">SEC</a>
-        </nav>
+      <PageHead
+        eyebrow="Ihr Briefing"
+        title={data.firstVisit ? 'Die letzten 48 Stunden' : `Seit ${fmtLong(data.since)}`}
+        actions={
+          <nav className="jumps" aria-label="Einstiege">
+            <a href="#/markets">Ereignisse</a>
+            <a href="#/markets?tab=statements">Aussagen</a>
+            <a href="#/markets?tab=sec">SEC</a>
+          </nav>
+        }
+      />
+
+      <div className="brief-grid">
+        <section className="brief-essentials" aria-label="Das Wesentliche">
+          <h2 className="sec-h">
+            {data.essentialsMode === 'recent' ? 'Nichts Wesentliches seit Ihrem Besuch – zuletzt wichtig' : 'Das Wesentliche'}
+            <span className="sec-h-note" title="Gewichtet nach Ereignistyp, beobachteten Unternehmen und Personen sowie Beleglage – nicht nach Artikelmenge">
+              {' '}
+              · {essentials.length} von höchstens 5
+            </span>
+          </h2>
+          {!lead && (
+            <Empty title="Keine wesentlichen Entwicklungen in den letzten 48 Stunden.">
+              Ältere Meldungen finden Sie im <a href="#/feed">Signal-Feed</a>.
+            </Empty>
+          )}
+          {lead && <EventCard item={lead} variant="lead" rank={1} selected={sel(lead.id)} onSelect={openCluster} onBookmark={bookmark} />}
+          {rest.length > 0 && (
+            <div className="ess-list">
+              {rest.map((i, n) => (
+                <EventCard key={i.id} item={i} variant="item" rank={n + 2} selected={sel(i.id)} onSelect={openCluster} onBookmark={bookmark} />
+              ))}
+            </div>
+          )}
+        </section>
+
+        <aside className="rail" aria-label="Aussagen und Pflichtmitteilungen">
+          <section className="rail-sec">
+            <div className="rail-head">
+              <h2 className="sec-h">Aussagen</h2>
+              <a href="#/markets?tab=statements">alle →</a>
+            </div>
+            <StatementList compact items={data.market.statements.slice(0, 5)} empty="Keine Aussagen beobachteter Personen im Zeitraum." />
+          </section>
+          <section className="rail-sec">
+            <div className="rail-head">
+              <h2 className="sec-h">SEC-Pflichtmitteilungen</h2>
+              <a href="#/markets?tab=sec">alle →</a>
+            </div>
+            <FilingList filings={data.market.filings ?? []} compact empty="Keine 8-K der Watchlist-Unternehmen in 7 Tagen." />
+          </section>
+        </aside>
       </div>
 
-      <section className="brief-sec brief-essentials" aria-label="Wesentliche Entwicklungen">
-        <h2>
-          {data.essentialsMode === 'recent' ? 'Nichts Wesentliches seit Ihrem letzten Besuch – zuletzt wichtig' : 'Das Wesentliche'}
-          <span className="fine sec-h-note"> · höchstens 5 · gewichtet nach Ereignistyp, Watchlist und Beleglage, nicht nach Artikelmenge</span>
-        </h2>
-        {!data.essentials.length && (
-          <Empty title="Keine wesentlichen Entwicklungen in den letzten 48 Stunden.">
-            Ältere Meldungen finden Sie im <a href="#/feed">Signal-Feed</a>.
-          </Empty>
-        )}
-        <div className="essentials">
-          {pick(data.essentials).map((i, n) => (
-            <div key={i.id} className="essential">
-              <span className="essential-n mono" aria-hidden>
-                {n + 1}
-              </span>
-              <EventCard item={i} selected={i.id === (openId ?? cursor)} onSelect={openCluster} onBookmark={bookmark} />
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {(marketRest.length > 0 || data.market.statements.length > 0) && (
-        <section className="brief-sec brief-main">
-          <div className="brief-main-head">
-            <h2>Weitere Börsenereignisse &amp; Aussagen</h2>
-            <a href="#/markets" className="fine">
-              Alles zu Börse &amp; Aussagen →
-            </a>
+      {marketRest.length > 0 && (
+        <section className="brief-sec">
+          <div className="sec-row">
+            <h2 className="sec-h">Weitere Börsenereignisse</h2>
+            <a href="#/markets">Alle Ereignisse →</a>
           </div>
-          <div className="brief-main-grid">
-            <div className="list">
-              {marketRest.slice(0, 6).map((i) => (
-                <ClusterRow key={i.id} item={i} selected={i.id === (openId ?? cursor)} onSelect={openCluster} onBookmark={bookmark} compact />
-              ))}
-              {!marketRest.length && <div className="empty">Keine weiteren Börsenereignisse.</div>}
-            </div>
-            <div>
-              <h3 className="h3">Aussagen beobachteter Personen</h3>
-              <StatementList items={data.market.statements.slice(0, 6)} empty="Keine Aussagen beobachteter Personen im Zeitraum." />
-            </div>
+          <div className="list">
+            {marketRest.slice(0, 6).map((i) => (
+              <ClusterRow key={i.id} item={i} selected={sel(i.id)} onSelect={openCluster} onBookmark={bookmark} compact />
+            ))}
           </div>
         </section>
       )}
 
       {data.top.length > 0 && (
         <section className="brief-sec">
-          <h2>Weitere neue Meldungen zu Ihren Themen</h2>
+          <div className="sec-row">
+            <h2 className="sec-h">Weitere neue Meldungen zu Ihren Themen</h2>
+            {data.newCount > data.top.length && <a href="#/feed?view=unread">Alle {data.newCount} neuen →</a>}
+          </div>
           <div className="list">
             {pick(data.top).map((i) => (
-              <ClusterRow key={i.id} item={i} selected={i.id === (openId ?? cursor)} onSelect={openCluster} onBookmark={bookmark} compact />
+              <ClusterRow key={i.id} item={i} selected={sel(i.id)} onSelect={openCluster} onBookmark={bookmark} compact />
             ))}
           </div>
-          {data.newCount > data.top.length && (
-            <a className="more-link" href="#/feed?view=unread">
-              Alle {data.newCount} neuen Meldungen im Feed →
-            </a>
-          )}
         </section>
       )}
 
       {data.updates.length > 0 && (
         <section className="brief-sec">
-          <h2>Neue Fakten zu bekannten Meldungen</h2>
+          <h2 className="sec-h">Neue Fakten zu bekannten Meldungen</h2>
           <p className="sub">Nur Ergänzungen, Korrekturen und neue Releases – weitere Berichte ohne neuen Sachverhalt erscheinen hier nicht.</p>
           <div className="list">
             {pick(data.updates).map((i) => (
-              <ClusterRow key={i.id} item={i} selected={i.id === (openId ?? cursor)} onSelect={openCluster} onBookmark={bookmark} compact />
+              <ClusterRow key={i.id} item={i} selected={sel(i.id)} onSelect={openCluster} onBookmark={bookmark} compact />
             ))}
           </div>
         </section>
@@ -125,11 +139,13 @@ export function BriefingView() {
 
       {data.disputed.length > 0 && (
         <section className="brief-sec">
-          <h2>Diskussionen &amp; Einwände</h2>
-          <p className="sub">Meldungen der letzten 7 Tage, bei denen Quellen widersprechen oder Einschränkungen nennen.</p>
+          <div className="sec-row">
+            <h2 className="sec-h">Diskussionen &amp; Einwände</h2>
+            <a href="#/discussions">Alle Diskussionen →</a>
+          </div>
           <div className="list">
             {pick(data.disputed).map((i) => (
-              <ClusterRow key={i.id} item={i} selected={i.id === (openId ?? cursor)} onSelect={openCluster} onBookmark={bookmark} compact />
+              <ClusterRow key={i.id} item={i} selected={sel(i.id)} onSelect={openCluster} onBookmark={bookmark} compact />
             ))}
           </div>
         </section>
@@ -137,7 +153,7 @@ export function BriefingView() {
 
       {data.mustRead.length > 0 && (
         <section className="brief-sec">
-          <h2>Selbst lesen: Originalquellen</h2>
+          <h2 className="sec-h">Selbst lesen: Originalquellen</h2>
           <ol className="must-read">
             {data.mustRead.map((m) => (
               <li key={m.clusterId}>
@@ -153,7 +169,7 @@ export function BriefingView() {
       )}
 
       <section className="brief-sec brief-overview" aria-label="Überblick und Datenlage">
-        <h2>Überblick &amp; Datenlage</h2>
+        <h2 className="sec-h">Überblick &amp; Datenlage</h2>
         <p className="sub">
           <strong>{data.newCount}</strong> neue Meldungen zu Ihren Themen, <strong>{data.updatedCount}</strong> mit neuen Fakten zu bekannten Meldungen.
           {data.newCount > 0 && (
@@ -176,31 +192,29 @@ export function BriefingView() {
           </div>
         )}
         {(health.failing.length > 0 || !health.llm || health.stale.length > 0) && (
-          <div className="health">
-            <ul>
-              {health.failing.map((f) => (
-                <li key={f.id}>
-                  <span className={`led ${f.connection === 'needs_credentials' ? 'led-off' : 'led-err'}`} /> <strong>{f.name}</strong>:{' '}
-                  {f.connection === 'needs_credentials' ? 'nicht verbunden – Zugangsdaten fehlen' : f.connection === 'budget_exhausted' ? 'Budget ausgeschöpft' : `Abruf fehlgeschlagen (${(f.last_error ?? '').slice(0, 90)})`}
-                  {f.last_success_at ? ` · zuletzt erfolgreich ${relTime(f.last_success_at)}` : ' · noch nie erfolgreich'}
-                </li>
-              ))}
-              {health.stale.map((s) => (
-                <li key={s.id}>
-                  <span className="led led-warn" /> <strong>{s.name}</strong>: seit {relTime(s.last_success_at)} nicht aktualisiert
-                </li>
-              ))}
-              {!health.llm && (
-                <li>
-                  <span className="led led-off" /> <strong>KI</strong>: nicht konfiguriert – Zusammenfassungen sind wörtliche Quellenauszüge, Einordnungen regelbasiert. Positionsanalysen entfallen.
-                </li>
-              )}
-            </ul>
-            <a href="#/sources" className="fine">
-              Alle Quellen und Status ansehen →
-            </a>
-          </div>
+          <ul className="health">
+            {health.failing.map((f) => (
+              <li key={f.id}>
+                <span className={`led ${f.connection === 'needs_credentials' ? 'led-off' : 'led-err'}`} /> <strong>{f.name}</strong>:{' '}
+                {f.connection === 'needs_credentials' ? 'nicht verbunden – Zugangsdaten fehlen' : f.connection === 'budget_exhausted' ? 'Budget ausgeschöpft' : `Abruf fehlgeschlagen (${(f.last_error ?? '').slice(0, 90)})`}
+                {f.last_success_at ? ` · zuletzt erfolgreich ${relTime(f.last_success_at)}` : ' · noch nie erfolgreich'}
+              </li>
+            ))}
+            {health.stale.map((s) => (
+              <li key={s.id}>
+                <span className="led led-warn" /> <strong>{s.name}</strong>: seit {relTime(s.last_success_at)} nicht aktualisiert
+              </li>
+            ))}
+            {!health.llm && (
+              <li>
+                <span className="led led-off" /> <strong>KI</strong>: nicht konfiguriert – Zusammenfassungen sind wörtliche Quellenauszüge, Einordnungen regelbasiert.
+              </li>
+            )}
+          </ul>
         )}
+        <a href="#/sources" className="fine">
+          Alle Quellen und Status →
+        </a>
       </section>
     </div>
   );

@@ -9,6 +9,22 @@ Ein lokaler Research-Workspace, der öffentliche Aussagen relevanter Unternehmen
 - **Detail- und Quellenansicht**: Quelleninhalt, KI-/Auszugs-Zusammenfassung und Schlussfolgerung sichtbar getrennt; jede Aussage mit Verweis auf die konkrete Quelle.
 - **Diskussionen** (ohne KI: belegte Einwände mit Wortlaut und Quelle), **Zeitleiste** pro Thema und pro Unternehmen/Person, **Recherche** (Fragen an den Datenbestand mit Belegen und Zeitraum), **Watchlist** mit Identitätsbelegen, **Quellen & Status** mit Kosten.
 
+## Gestaltung
+
+Die Oberfläche folgt sieben Mustern aus etablierten Nachrichten- und Finanzangeboten, umgesetzt als eigenes System (Tokens und Komponenten in `web/src/styles.css`, Abschnitt „Design v5“):
+
+| Muster | Vorbild | Umsetzung |
+|---|---|---|
+| Klare Leitmeldung | FT, The Verge | Briefing und Börse: eine große Leitmeldung, darunter Nr. 2–5 als nummerierte Liste ohne Kartenrahmen |
+| „Darum wichtig:“ | Axios | ein belegter Satz aus einer Quelle; fehlt er, entfällt die Zeile |
+| „Mehr:“-Zeile | Techmeme, Google News „Vollständige Berichterstattung“ | Herausgeber unter der Meldung, alle Quellen in der Detailansicht |
+| Aussage → Fundstelle | Quartr | Inhalt zuerst, dann Sprecher, Rolle, Anlass, Datumsart und „Beleg ↗“ |
+| Ticker als Einstieg | TradingView, Stock Analysis | Name + Ticker + Tabs (Ereignisse · Aussagen · Primärquellen); jeder Ticker-Klick führt dorthin |
+| Kompakte Listen | Hacker News, Finviz | Feed-Zeilen mit Titel und einer Metazeile; Watchlist als vergleichbare Tabelle |
+| Ruhige zweite Spalte | Bloomberg | Aussagen und SEC rechts; mobil eine fixierte Segmentleiste Ereignisse · Aussagen · SEC |
+
+Farben haben eine feste Bedeutung: Blau = interaktiv/aktiv/Fokus, Grün = Primärquelle, Bernstein = Einzelbericht bzw. Medienwiedergabe, Rot/Grün in Zahlen nur für beobachtete Kurse. Ereignistypen sind Textzeilen, keine farbigen Etiketten. Die Detailansicht beginnt mit „Neuester Stand“, „Darum wichtig“, „Aussage“ und „Bester Beleg“; Quellenauszug, alle Quellen, Gewichtung und Verlauf sind aufklappbar.
+
 ## Schnellstart
 
 Voraussetzung: **Node.js ≥ 24** (nutzt das eingebaute SQLite mit FTS5 und natives TypeScript).
